@@ -13,14 +13,22 @@ Item {
         .sort((a, b) => a.idx - b.idx)
     readonly property int activeIndex: visibleWorkspaces.findIndex(ws => ws.is_active)
     readonly property int iconSize: Math.round(17 * Config.uiScale)
-    readonly property int iconSpacing: 9
+    readonly property int iconSpacing: 16
     readonly property int workspaceSpacing: 4
-    readonly property int cellHeight: Math.round(24 * Config.uiScale)
+    readonly property int cellHeight: Math.round(28 * Config.uiScale)
     readonly property int containerInset: Math.round(3 * Config.uiScale)
-    readonly property int containerRadius: Math.round(10 * Config.uiScale)
-    readonly property int workspaceRadius: containerRadius - containerInset
-    readonly property int windowRadius: workspaceRadius - (cellHeight - windowHighlightSize) / 2
-    readonly property int cellPaddingX: Math.round((cellHeight - iconSize) / 2)
+    readonly property int containerRadius: Math.round((cellHeight + 2 * containerInset) / 2)
+    readonly property int workspaceRadius: Math.round(cellHeight / 2)
+    readonly property int windowHighlightSize: cellHeight
+    readonly property int windowHighlightPaddingX: Math.round(8 * Config.uiScale)
+    readonly property int windowTitleGap: Math.round(6 * Config.uiScale)
+    readonly property string focusedWindowTitle: focusedWindow
+        ? String(focusedWindow.title || "") : ""
+    readonly property int windowTitleWidth: focusedWindowTitle.length === 0
+        ? 0 : Math.ceil(windowTitleLabel.implicitWidth)
+    readonly property int windowHighlightWidth: iconSize + 2 * windowHighlightPaddingX
+        + (windowTitleWidth > 0 ? windowTitleGap + windowTitleWidth : 0)
+    readonly property int windowRadius: Math.round(windowHighlightSize / 2)
     readonly property int activeX: {
         let x = 0;
         for (let i = 0; i < activeIndex; i++)
@@ -29,7 +37,8 @@ Item {
     }
     readonly property int activeWidth: activeIndex < 0
         ? 0 : workspaceWidth(visibleWorkspaces[activeIndex])
-    readonly property int windowHighlightSize: cellHeight - 2
+    readonly property int contentExtent: Math.max(workspaceRow.implicitWidth,
+        focusedWindowX + windowHighlightWidth)
     readonly property var focusedWindow: Workspaces.windows.find(
         window => window.id === Workspaces.focusedWindowId) || null
     readonly property int focusedWorkspaceIndex: focusedWindow
@@ -43,8 +52,10 @@ Item {
         let x = 0;
         for (let i = 0; i < focusedWorkspaceIndex; i++)
             x += workspaceWidth(visibleWorkspaces[i]) + workspaceSpacing;
-        return x + cellPaddingX + focusedIconIndex * (iconSize + iconSpacing)
-            - (windowHighlightSize - iconSize) / 2;
+        const openWindows = windowsFor(visibleWorkspaces[focusedWorkspaceIndex].id);
+        for (let i = 0; i < focusedIconIndex; i++)
+            x += windowItemWidth(openWindows[i]) + iconSpacing;
+        return x;
     }
 
     onActiveIndexChanged: Qt.callLater(function() { workspaceViewport.revealActive(); })
@@ -52,19 +63,34 @@ Item {
     anchors.left: parent.left
     anchors.leftMargin: 16
     anchors.verticalCenter: parent.verticalCenter
-    width: Math.min(workspaceRow.implicitWidth + 2 * containerInset,
-        Math.max(0, parent.width / 2 - 110))
+    width: contentExtent + 2 * containerInset
     height: cellHeight + 2 * containerInset
+    Behavior on width {
+        NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
+    }
     visible: visibleWorkspaces.length > 0
 
     function windowsFor(id) {
         return Workspaces.windows.filter(window => window.workspace_id === id);
     }
 
+    function windowItemWidth(window) {
+        return iconSize + 2 * windowHighlightPaddingX
+            + (window.id === Workspaces.focusedWindowId && windowTitleWidth > 0
+                ? windowTitleGap + windowTitleWidth : 0);
+    }
+
     function workspaceWidth(ws) {
-        const count = windowsFor(ws.id).length;
-        return (count ? count * iconSize + (count - 1) * iconSpacing : iconSize)
-            + 2 * cellPaddingX;
+        const openWindows = windowsFor(ws.id);
+        if (openWindows.length === 0)
+            return iconSize + 2 * windowHighlightPaddingX;
+        let width = 0;
+        for (let i = 0; i < openWindows.length; i++) {
+            width += windowItemWidth(openWindows[i]);
+            if (i > 0)
+                width += iconSpacing;
+        }
+        return width;
     }
 
     function windowIcon(appId) {
@@ -89,11 +115,13 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: strip.containerInset
         anchors.rightMargin: strip.containerInset
-        contentWidth: workspaceRow.implicitWidth
+        contentWidth: strip.contentExtent
         contentHeight: height
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentWidth > width
+        onContentWidthChanged: contentX = 0
+        onWidthChanged: if (contentX > 0) contentX = 0
 
         function revealActive() {
             if (strip.activeIndex < 0 || width <= 0)
@@ -124,18 +152,32 @@ Item {
         Rectangle {
             x: strip.focusedWindowX
             y: (workspaceViewport.height - height) / 2
-            width: strip.windowHighlightSize
-            height: width
+            width: strip.windowHighlightWidth
+            height: strip.windowHighlightSize
             radius: strip.windowRadius
-            color: "#66ffffff"
+            color: "#44ffffff"
             visible: strip.focusedIconIndex >= 0
             Behavior on x {
                 NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
+            }
+            Behavior on width {
+                NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
+            }
+
+            Text {
+                id: windowTitleLabel
+                text: strip.focusedWindowTitle
+                visible: false
+                renderType: Text.NativeRendering
+                font.family: Config.fontFamily
+                font.pixelSize: Math.round(12 * Config.uiScale)
+                font.weight: 550
             }
         }
 
         Row {
             id: workspaceRow
+            x: 0
             height: parent.height
             spacing: strip.workspaceSpacing
 
@@ -153,23 +195,18 @@ Item {
                     radius: strip.workspaceRadius
                     color: !active && mouse.containsMouse ? "#22ffffff" : "transparent"
 
-                    Text {
-                        anchors.fill: parent
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        topPadding: 2
+                    Rectangle {
+                        width: Math.round(4 * Config.uiScale)
+                        height: width
+                        anchors.centerIn: parent
                         visible: workspaceItem.openWindows.length === 0
-                        text: String(workspaceItem.modelData.idx)
+                        radius: width / 2
                         color: Theme.notchText
-                        renderType: Text.NativeRendering
-                        font.family: Config.fontFamily
-                        font.pixelSize: Math.round(15 * Config.uiScale)
-                        font.weight: 550
-                        font.features: { "tnum": 1 }
                     }
 
                     Row {
-                        anchors.centerIn: parent
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
                         visible: workspaceItem.openWindows.length > 0
                         spacing: strip.iconSpacing
 
@@ -177,16 +214,37 @@ Item {
                             model: workspaceItem.openWindows
                             Item {
                                 required property var modelData
-                                width: strip.iconSize
+                                width: strip.windowItemWidth(modelData)
                                 height: strip.iconSize
 
                                 Image {
-                                    anchors.fill: parent
+                                    width: strip.iconSize
+                                    height: strip.iconSize
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: strip.windowHighlightPaddingX
+                                    anchors.verticalCenter: parent.verticalCenter
                                     source: strip.windowIcon(modelData.app_id)
                                     sourceSize: Qt.size(36, 36)
                                     fillMode: Image.PreserveAspectFit
                                     smooth: true
                                     asynchronous: true
+                                }
+
+                                Text {
+                                    id: appTitleLabel
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: strip.windowHighlightPaddingX
+                                        + strip.iconSize + strip.windowTitleGap
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: strip.windowTitleWidth
+                                    visible: modelData.id === Workspaces.focusedWindowId
+                                        && width > 0
+                                    text: visible ? strip.focusedWindowTitle : ""
+                                    color: Theme.notchText
+                                    renderType: Text.NativeRendering
+                                    font.family: Config.fontFamily
+                                    font.pixelSize: Math.round(12 * Config.uiScale)
+                                    font.weight: 550
                                 }
                             }
                         }
