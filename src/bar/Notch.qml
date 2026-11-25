@@ -484,6 +484,7 @@ PanelWindow {
                 }
             }
         }
+
         clip: true
         opacity: 1
 

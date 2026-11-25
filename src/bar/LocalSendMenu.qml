@@ -85,10 +85,10 @@ PanelWindow {
     Rectangle {
         id: menuBox
         y: menu.menuY
-        property real contentHeight: 0
         x: menu.menuX
         width: menu.menuWidth
-        height: Math.max(0, Math.min(menu.height - y - 10, contentHeight + 12))
+        height: Math.max(0, Math.min(menu.height - y - 10,
+            contentColumn.implicitHeight + 12))
         radius: 12
         color: Theme.menuBackground
         border.width: 0
@@ -112,12 +112,10 @@ PanelWindow {
 
         Column {
             id: contentColumn
-            Component.onCompleted: menuBox.contentHeight = implicitHeight
-            onImplicitHeightChanged: menuBox.contentHeight = implicitHeight
-            anchors {
-                fill: parent
-                margins: 6
-            }
+            x: 6
+            y: 6
+            width: parent.width - 12
+            height: implicitHeight
             spacing: Config.space2
 
             Item {
