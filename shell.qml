@@ -35,6 +35,10 @@ PanelWindow {
         id: notch
     }
 
+    Dock {
+        hostWindow: bar
+    }
+
     RightIndicators {
         barWindow: bar
     }

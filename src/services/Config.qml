@@ -9,6 +9,8 @@ Singleton {
     readonly property string iconDirectory: Quickshell.shellDir + "/assets/icons"
     readonly property string wallpaperDirectory: Quickshell.env("HOME") + "/Pictures/Wallpapers"
     readonly property string themeFile: Quickshell.shellDir + "/theme.conf"
+    // Desktop entry IDs shown in the dock even when their apps are closed.
+    readonly property var dockFavorites: ["org.mozilla.firefox", "org.gnome.Nautilus", "Alacritty"]
 
     // Shared layout, shape, and motion tokens.
     readonly property int barGap: 10
