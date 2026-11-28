@@ -93,9 +93,9 @@ Singleton {
     // Keep the material dark, but derive its hue from Matugen's accent so
     // wallpaper changes produce a visible notch color change.
     readonly property color notchTint: Qt.rgba(
-        Math.min(1.0, matugenSurface.r * 0.55 + matugenAccent.r * 0.05),
-        Math.min(1.0, matugenSurface.g * 0.55 + matugenAccent.g * 0.05),
-        Math.min(1.0, matugenSurface.b * 0.55 + matugenAccent.b * 0.05), 1.0)
+        Math.min(1.0, matugenSurface.r * 0.35 + matugenAccent.r * 0.04),
+        Math.min(1.0, matugenSurface.g * 0.35 + matugenAccent.g * 0.04),
+        Math.min(1.0, matugenSurface.b * 0.35 + matugenAccent.b * 0.04), 1.0)
     readonly property color notchGradientTop: notchTint
     readonly property color notchGradientMid: Qt.rgba(notchTint.r,
         notchTint.g, notchTint.b, 0.98)

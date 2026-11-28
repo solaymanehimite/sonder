@@ -50,7 +50,7 @@ PanelWindow {
     color: "transparent"
 
     // Keep the window geometry still throughout both menu modes and their
-    // transitions. The blurred region still follows the visible notch only.
+    // transitions. The blur region also stays active for the idle notch.
     anchors.top: true
     implicitWidth: Math.ceil(640 * Config.uiScale + 36)
     implicitHeight: Math.ceil(notch.centeredTopPadding
@@ -61,7 +61,7 @@ PanelWindow {
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "quickshell-notch-launcher"
     BackgroundEffect.blurRegion: Region {
-        item: notch.menuMaterialActive ? surface : null
+        item: surface
         radius: Math.round(surface.radius)
     }
     mask: Region { item: surface }
@@ -87,6 +87,18 @@ PanelWindow {
     property int selectedIndex: 0
     property int wallpaperIndex: 0
     property bool modeTransitioning: false
+    property var wifiNetworks: []
+    property string pendingWifiSsid: ""
+    property string wifiPassword: ""
+    property string wifiError: ""
+    property bool wifiTryingSaved: false
+    readonly property var wifiFilteredNetworks: {
+        const query = searchQuery.trim().toLowerCase();
+        return wifiNetworks.filter(network => !query
+            || network.ssid.toLowerCase().includes(query));
+    }
+    readonly property bool wifiMode: launcherMode === "wifi"
+    property bool wifiPasswordMode: false
     readonly property int menuWidth: Math.round(
         (launcherMode === "wallpapers" ? 640 : 320) * Config.uiScale)
     readonly property bool actionSearch: notch.searchQuery.startsWith(">")
@@ -101,11 +113,24 @@ PanelWindow {
                 isCalculatorResult: true
             }];
         }
+        if (notch.wifiMode) {
+            return notch.wifiFilteredNetworks.map(network => ({
+                name: network.ssid,
+                ssid: network.ssid,
+                security: network.security,
+                signal: network.signal,
+                connected: network.connected,
+                isWifiNetwork: true
+            }));
+        }
         if (query.startsWith(">")) {
             const actionQuery = query.slice(1).trim();
             const actions = [{
                 name: "Wallpapers",
                 isWallpaperAction: true
+            }, {
+                name: "Wi-Fi",
+                isWifiAction: true
             }, {
                 name: Theme.dark ? "Use light theme" : "Use dark theme",
                 isThemeAction: true
@@ -119,7 +144,6 @@ PanelWindow {
                 && (!query || String(entry.name).toLowerCase().includes(query)));
         const action = {
             name: "Actions",
-            description: "Type > for commands",
             isActionPrefix: true
         };
         if (!query || action.name.toLowerCase().includes(query))
@@ -175,6 +199,8 @@ PanelWindow {
             return Icon.getPath("wallpaper");
         if (entry.isThemeAction)
             return Icon.getPath("theme");
+        if (entry.isWifiAction || entry.isWifiNetwork)
+            return Icon.getPath("wifi/full");
         if (entry.isActionPrefix)
             return Icon.getPath("actions");
         return Quickshell.iconPath(entry.icon, true);
@@ -197,6 +223,10 @@ PanelWindow {
             notch.openActionSearch();
         else if (entry.isWallpaperAction)
             notch.openWallpaperMode();
+        else if (entry.isWifiAction)
+            notch.openWifiMode();
+        else if (entry.isWifiNetwork)
+            notch.connectWifi(entry);
         else {
             entry.execute();
             notch.toggleMenu();
@@ -217,6 +247,7 @@ PanelWindow {
             notch.osdTransitioning = false;
             notch.menuClosing = true;
             notch.menuOpening = false;
+            notch.wifiPasswordMode = false;
             notch.menuOpen = false;
             notch.transitioning = true;
             menuAnimationTimer.restart();
@@ -232,6 +263,8 @@ PanelWindow {
             notch.osdMode = "";
         notch.displaying = false;
         notch.searchQuery = "";
+        notch.wifiPasswordMode = false;
+        notch.wifiPassword = "";
         notch.launcherMode = "apps";
         notch.modeTransitioning = false;
         notch.menuClosing = false;
@@ -298,6 +331,49 @@ PanelWindow {
         Qt.callLater(function() { searchInput.forceActiveFocus(); });
     }
 
+    function openWifiMode() {
+        modeTransitioning = true;
+        launcherMode = "wifi";
+        wifiPasswordMode = false;
+        wifiPassword = "";
+        searchQuery = "";
+        selectedIndex = 0;
+        wifiError = "";
+        wifiScan.running = true;
+        modeAnimationTimer.restart();
+        Qt.callLater(function() { searchInput.forceActiveFocus(); });
+    }
+
+    function closeWifiMode() {
+        modeTransitioning = true;
+        launcherMode = "apps";
+        wifiPasswordMode = false;
+        wifiPassword = "";
+        wifiError = "";
+        modeAnimationTimer.restart();
+        Qt.callLater(function() { searchInput.forceActiveFocus(); });
+    }
+
+    function connectWifi(network) {
+        if (!network)
+            return;
+        pendingWifiSsid = network.ssid;
+        wifiError = "";
+        wifiTryingSaved = network.security !== "" && network.security !== "--";
+        wifiConnect.command = wifiTryingSaved
+            ? ["nmcli", "connection", "up", "id", network.ssid]
+            : ["nmcli", "device", "wifi", "connect", network.ssid];
+        wifiConnect.running = true;
+    }
+
+    function submitWifiPassword() {
+        if (!wifiPassword)
+            return;
+        wifiConnect.command = ["nmcli", "device", "wifi", "connect",
+            pendingWifiSsid, "password", wifiPassword];
+        wifiConnect.running = true;
+    }
+
     function openAppSearch() {
         launcherMode = "apps";
         searchInput.text = "";
@@ -324,6 +400,66 @@ PanelWindow {
             Quickshell.shellDir + "/scripts/apply-wallpaper.sh",
             wallpapers[wallpaperIndex]
         ]);
+    }
+
+    Process {
+        id: wifiScan
+        command: ["nmcli", "-t", "--escape", "no",
+            "-f", "SSID,SECURITY,SIGNAL,IN-USE", "device", "wifi", "list"]
+        stdout: StdioCollector {
+            id: wifiOutput
+            onStreamFinished: {
+                const found = {};
+                const lines = wifiOutput.text.trim().split("\n");
+                for (const line of lines) {
+                    const parts = line.split(":");
+                    if (parts.length < 4)
+                        continue;
+                    const connected = parts.pop().trim() === "*";
+                    const signal = Number(parts.pop()) || 0;
+                    const security = parts.pop();
+                    const ssid = parts.join(":");
+                    if (!ssid)
+                        continue;
+                    if (!found[ssid] || signal > found[ssid].signal)
+                        found[ssid] = {
+                            ssid: ssid,
+                            security: security,
+                            signal: signal,
+                            connected: connected
+                        };
+                }
+                wifiNetworks = Object.values(found).sort((a, b) =>
+                    b.signal - a.signal || a.ssid.localeCompare(b.ssid));
+            }
+        }
+        onExited: function(exitCode) {
+            if (exitCode !== 0 && wifiNetworks.length === 0)
+                wifiError = "Unable to scan for networks";
+        }
+    }
+
+    Process {
+        id: wifiConnect
+        stdout: StdioCollector { id: wifiConnectOutput }
+        stderr: StdioCollector { id: wifiConnectError }
+        onExited: function(exitCode) {
+            if (exitCode === 0) {
+                wifiPassword = "";
+                wifiPasswordMode = false;
+                notch.toggleMenu();
+                return;
+            }
+            if (wifiTryingSaved) {
+                wifiTryingSaved = false;
+                wifiPasswordMode = true;
+                wifiPassword = "";
+                searchQuery = "";
+                Qt.callLater(function() { searchInput.forceActiveFocus(); });
+            } else {
+                wifiError = "Could not connect to " + pendingWifiSsid;
+            }
+        }
     }
 
     Process {
@@ -473,14 +609,14 @@ PanelWindow {
                 position: 0.0
                 color: {
                     const c = Qt.lighter(Theme.notchGradientTop, 1.08);
-                    return Qt.rgba(c.r, c.g, c.b, 0.90);
+                    return Qt.rgba(c.r, c.g, c.b, 0.78);
                 }
             }
             GradientStop {
                 position: 1.0
                 color: {
                     const c = Theme.notchGradientBottom;
-                    return Qt.rgba(c.r, c.g, c.b, 0.90);
+                    return Qt.rgba(c.r, c.g, c.b, 0.78);
                 }
             }
         }
@@ -488,13 +624,36 @@ PanelWindow {
         clip: true
         opacity: 1
 
+        // A shallow highlight and a darker lower lip give the blurred tint
+        // some depth without sampling the screen or affecting menu content.
+        Rectangle {
+            anchors.fill: parent
+            radius: surface.radius
+            color: "transparent"
+            border.width: 1
+            border.color: "#10ffffff"
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#0cffffff" }
+                GradientStop {
+                    position: Math.min(0.25, 9 / surface.height)
+                    color: "transparent"
+                }
+                GradientStop {
+                    position: Math.max(0.75, 1 - 9 / surface.height)
+                    color: "transparent"
+                }
+                GradientStop { position: 1; color: "#20000000" }
+            }
+        }
+
         Behavior on height {
             NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
         }
 
         Column {
             id: launcher
-            readonly property bool active: notch.menuOpen && notch.launcherMode === "apps"
+            readonly property bool active: notch.menuOpen
+                && (notch.launcherMode === "apps" || notch.wifiMode)
             visible: active || opacity > 0
             enabled: active
             opacity: active ? 1 : 0
@@ -532,8 +691,9 @@ PanelWindow {
                 height: 34
                 leftPadding: 12
                 rightPadding: 12
-                text: notch.searchQuery
+                text: notch.wifiPasswordMode ? notch.wifiPassword : notch.searchQuery
                 color: Theme.textPrimary
+                echoMode: notch.wifiPasswordMode ? TextInput.Password : TextInput.Normal
                 selectionColor: Theme.selection
                 clip: true
                 focus: launcher.active
@@ -542,13 +702,19 @@ PanelWindow {
                 font.weight: 550
                 verticalAlignment: Text.AlignVCenter
                 onTextChanged: {
-                    notch.searchQuery = text;
-                    notch.selectedIndex = 0;
-                    Calculator.evaluate(text);
+                    if (notch.wifiPasswordMode)
+                        notch.wifiPassword = text;
+                    else {
+                        notch.searchQuery = text;
+                        notch.selectedIndex = 0;
+                        Calculator.evaluate(text);
+                    }
                 }
                 Keys.onPressed: function(event) {
                     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        if (notch.launcherEntries.length > 0)
+                        if (notch.wifiPasswordMode)
+                            notch.submitWifiPassword();
+                        else if (notch.launcherEntries.length > 0)
                             notch.activateLauncherEntry(
                                 notch.launcherEntries[notch.selectedIndex]);
                         event.accepted = true;
@@ -561,7 +727,13 @@ PanelWindow {
                         notch.selectedIndex = Math.max(0, notch.selectedIndex - 1);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Escape) {
-                        notch.toggleMenu();
+                        if (notch.wifiPasswordMode) {
+                            notch.wifiPasswordMode = false;
+                            notch.wifiPassword = "";
+                            searchInput.clear();
+                        } else {
+                            notch.toggleMenu();
+                        }
                         event.accepted = true;
                     }
                 }
@@ -570,7 +742,10 @@ PanelWindow {
                     anchors.left: parent.left
                     anchors.leftMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "Search applications"
+                    text: notch.wifiPasswordMode
+                        ? "Password for " + notch.pendingWifiSsid
+                        : (notch.wifiMode ? "Search Wi-Fi networks"
+                            : "Search applications")
                     color: Theme.textQuiet
                     visible: !searchInput.text
                     font: searchInput.font
@@ -659,12 +834,27 @@ PanelWindow {
                             width: modelData.isActionPrefix ? implicitWidth
                                 : parent.width - (modelData.isCalculatorResult
                                     && Calculator.evaluating ? 68 : 30)
+                                    - (modelData.isWifiNetwork
+                                        && modelData.connected ? 30 : 0)
                             text: String(modelData.name || modelData.id)
                             color: Theme.textPrimary
                             elide: Text.ElideRight
                             font.family: Config.fontFamily
                             font.pixelSize: Math.round(15 * Config.uiScale)
                             font.weight: 550
+                        }
+
+                        Text {
+                            visible: !!modelData.isWifiNetwork && !!modelData.connected
+                            width: visible ? 20 : 0
+                            height: parent.height
+                            text: "✓"
+                            color: Theme.accent
+                            horizontalAlignment: Text.AlignRight
+                            verticalAlignment: Text.AlignVCenter
+                            font.family: Config.fontFamily
+                            font.pixelSize: Math.round(15 * Config.uiScale)
+                            font.weight: 650
                         }
 
                         Text {
@@ -707,6 +897,256 @@ PanelWindow {
                     }
                 }
 
+            }
+        }
+
+        Item {
+            id: wifiPanel
+            anchors {
+                top: parent.top
+                bottom: parent.bottom
+                left: parent.left
+                right: parent.right
+                leftMargin: 12
+                rightMargin: 12
+                topMargin: 14
+            }
+            readonly property bool active: false
+            visible: false
+            enabled: active
+            focus: active
+            opacity: active ? 1 : 0
+            scale: active ? 1 : 0.7
+            Behavior on opacity {
+                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+            }
+            Behavior on scale {
+                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+            }
+
+            TextInput {
+                id: wifiSearchInput
+                width: parent.width
+                height: 34
+                leftPadding: 12
+                rightPadding: 12
+                text: notch.searchQuery
+                color: Theme.textPrimary
+                selectionColor: Theme.selection
+                clip: true
+                focus: wifiPanel.active
+                font.family: Config.fontFamily
+                font.pixelSize: Math.round(17 * Config.uiScale)
+                font.weight: 550
+                verticalAlignment: Text.AlignVCenter
+                onTextChanged: {
+                    notch.searchQuery = text;
+                    notch.selectedIndex = 0;
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (notch.wifiFilteredNetworks.length > 0)
+                            notch.connectWifi(notch.wifiFilteredNetworks[
+                                notch.selectedIndex]);
+                        event.accepted = true;
+                    } else if (event.key === Qt.Key_Down) {
+                        wifiPanel.forceActiveFocus();
+                        event.accepted = true;
+                    } else if (event.key === Qt.Key_Escape) {
+                        notch.closeWifiMode();
+                        event.accepted = true;
+                    }
+                }
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Search Wi-Fi networks"
+                    color: Theme.textQuiet
+                    visible: !wifiSearchInput.text
+                    font: wifiSearchInput.font
+                }
+            }
+
+            ListView {
+                id: wifiListView
+                anchors.top: parent.top
+                anchors.topMargin: wifiSearchInput.height + Config.space8
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                clip: true
+                model: notch.wifiFilteredNetworks
+                currentIndex: notch.selectedIndex
+                boundsBehavior: Flickable.StopAtBounds
+                delegate: Rectangle {
+                    required property var modelData
+                    required property int index
+                    width: wifiListView.width
+                    height: 36
+                    radius: Math.min(height / 2, notch.menuCornerRadius - 12)
+                    color: index === notch.selectedIndex || wifiMouse.containsMouse
+                        ? Theme.barHover : "transparent"
+
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: Config.space10
+
+                        Image {
+                            width: 20
+                            height: 20
+                            anchors.verticalCenter: parent.verticalCenter
+                            source: Icon.getPath("wifi/full")
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            opacity: modelData.connected ? 1 : 0.7
+                        }
+
+                        Text {
+                            width: parent.width - 72
+                            height: parent.height
+                            text: modelData.ssid
+                            color: Theme.textPrimary
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                            font.family: Config.fontFamily
+                            font.pixelSize: Math.round(15 * Config.uiScale)
+                            font.weight: 550
+                        }
+
+                        Text {
+                            width: 28
+                            height: parent.height
+                            text: modelData.connected ? "✓" : modelData.signal + "%"
+                            color: modelData.connected ? Theme.accent : Theme.textMuted
+                            horizontalAlignment: Text.AlignRight
+                            verticalAlignment: Text.AlignVCenter
+                            font.family: Config.fontFamily
+                            font.pixelSize: Math.round(12 * Config.uiScale)
+                        }
+                    }
+
+                    MouseArea {
+                        id: wifiMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            notch.selectedIndex = index;
+                            notch.connectWifi(modelData);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                anchors.centerIn: wifiListView
+                visible: notch.wifiFilteredNetworks.length === 0 && !notch.wifiError
+                text: "Scanning for networks…"
+                color: Theme.textQuiet
+                font.family: Config.fontFamily
+                font.pixelSize: Math.round(14 * Config.uiScale)
+            }
+
+            Text {
+                anchors.centerIn: wifiListView
+                visible: !!notch.wifiError
+                text: notch.wifiError
+                color: Theme.danger
+                font.family: Config.fontFamily
+                font.pixelSize: Math.round(14 * Config.uiScale)
+            }
+
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    if (notch.wifiFilteredNetworks.length > 0)
+                        notch.connectWifi(notch.wifiFilteredNetworks[notch.selectedIndex]);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Down) {
+                    notch.selectedIndex = Math.min(notch.wifiFilteredNetworks.length - 1,
+                        notch.selectedIndex + 1);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Up) {
+                    notch.selectedIndex = Math.max(0, notch.selectedIndex - 1);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Escape) {
+                    notch.closeWifiMode();
+                    event.accepted = true;
+                }
+            }
+        }
+
+        Item {
+            id: wifiPasswordPanel
+            anchors.fill: parent
+            anchors.margins: 18
+            readonly property bool active: false
+            visible: false
+            enabled: active
+            focus: active
+            opacity: active ? 1 : 0
+            scale: active ? 1 : 0.7
+            Behavior on opacity {
+                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+            }
+            Behavior on scale {
+                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+            }
+
+            Text {
+                id: wifiPasswordTitle
+                anchors.top: parent.top
+                anchors.left: parent.left
+                text: "Password for " + notch.pendingWifiSsid
+                color: Theme.textMuted
+                elide: Text.ElideRight
+                width: parent.width
+                font.family: Config.fontFamily
+                font.pixelSize: Math.round(13 * Config.uiScale)
+                font.weight: 600
+            }
+
+            TextInput {
+                id: wifiPasswordInput
+                anchors.top: wifiPasswordTitle.bottom
+                anchors.topMargin: 14
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 38
+                text: notch.wifiPassword
+                color: Theme.textPrimary
+                selectionColor: Theme.selection
+                echoMode: TextInput.Password
+                leftPadding: 12
+                rightPadding: 12
+                verticalAlignment: Text.AlignVCenter
+                focus: wifiPasswordPanel.active
+                font.family: Config.fontFamily
+                font.pixelSize: Math.round(16 * Config.uiScale)
+                onTextChanged: notch.wifiPassword = text
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        notch.submitWifiPassword();
+                        event.accepted = true;
+                    } else if (event.key === Qt.Key_Escape) {
+                        notch.launcherMode = "wifi";
+                        notch.wifiError = "";
+                        Qt.callLater(function() { searchInput.forceActiveFocus(); });
+                        event.accepted = true;
+                    }
+                }
+            }
+
+            Text {
+                anchors.top: wifiPasswordInput.bottom
+                anchors.topMargin: 8
+                text: notch.wifiError || "Press Enter to connect"
+                color: notch.wifiError ? Theme.danger : Theme.textQuiet
+                font.family: Config.fontFamily
+                font.pixelSize: Math.round(12 * Config.uiScale)
             }
         }
 
