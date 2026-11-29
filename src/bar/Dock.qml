@@ -16,17 +16,35 @@ PanelWindow {
     readonly property int inset: Math.round(6 * Config.uiScale)
     readonly property int spacingSize: Math.round(4 * Config.uiScale)
     readonly property int maxWidth: Math.max(cellSize + 2 * inset,
-        (screen ? screen.width : 1920) - 2 * Config.barGap - 16)
+        Math.min(640, (screen ? screen.width : 1920) - 2 * Config.barGap - 16))
     readonly property var desktopApps: DesktopEntries.applications.values || []
     property var apps: []
     property string appSignature: ""
 
+    ListModel { id: dockModel }
+
+    function modelIndex(key) {
+        for (let i = 0; i < dockModel.count; i++) {
+            if (dockModel.get(i).appKey === key)
+                return i;
+        }
+        return -1;
+    }
+
+    function removeClosing(key) {
+        const index = modelIndex(key);
+        if (index >= 0 && dockModel.get(index).closing)
+            dockModel.remove(index);
+    }
+
     screen: hostWindow.screen
-    visible: apps.length > 0
+    visible: dockModel.count > 0
     color: "transparent"
     anchors.bottom: true
     margins.bottom: Config.barGap
-    implicitWidth: Math.min(maxWidth, dockRow.implicitWidth + 2 * inset)
+    // Never resize the Wayland window per animation frame. Only the dock
+    // material and its input/blur regions follow the changing content width.
+    implicitWidth: maxWidth
     implicitHeight: cellSize + 2 * inset
 
     WlrLayershell.layer: WlrLayer.Top
@@ -94,9 +112,44 @@ PanelWindow {
         // dock actually changes.
         const signature = result.map(app => [app.key, app.name, app.icon,
             app.address, app.running, app.focused].join("|")).join(";");
-        if (signature !== appSignature) {
-            appSignature = signature;
-            apps = result;
+        if (signature === appSignature)
+            return;
+        appSignature = signature;
+        apps = result;
+
+        const desired = new Set(result.map(app => app.key));
+        for (let i = 0; i < dockModel.count; i++) {
+            if (!desired.has(dockModel.get(i).appKey))
+                dockModel.setProperty(i, "closing", true);
+        }
+        for (let i = 0; i < result.length; i++) {
+            const app = result[i];
+            let index = modelIndex(app.key);
+            if (index < 0) {
+                dockModel.insert(i, {
+                    appKey: app.key,
+                    label: app.name,
+                    iconSource: String(app.icon || ""),
+                    address: app.address,
+                    running: app.running,
+                    focused: app.focused,
+                    closing: false
+                });
+                continue;
+            }
+            if (index !== i)
+                dockModel.move(index, i, 1);
+            for (const [role, value] of Object.entries({
+                label: app.name,
+                iconSource: String(app.icon || ""),
+                address: app.address,
+                running: app.running,
+                focused: app.focused,
+                closing: false
+            })) {
+                if (dockModel.get(i)[role] !== value)
+                    dockModel.setProperty(i, role, value);
+            }
         }
     }
 
@@ -119,7 +172,9 @@ PanelWindow {
 
     Rectangle {
         id: dockSurface
-        anchors.fill: parent
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(dock.maxWidth, dockRow.implicitWidth + 2 * dock.inset)
+        height: parent.height
         radius: Math.round(17 * Config.uiScale)
         color: "transparent"
         clip: true
@@ -128,8 +183,6 @@ PanelWindow {
             anchors.fill: parent
             radius: dockSurface.radius
             color: "transparent"
-            border.width: 1
-            border.color: "#36ffffff"
             gradient: Gradient {
                 GradientStop { position: 0; color: "#18ffffff" }
                 GradientStop {
@@ -159,18 +212,46 @@ PanelWindow {
                 height: dock.cellSize
 
                 Repeater {
-                    model: dock.apps
+                    model: dockModel
                     delegate: Item {
                         id: dockItem
-                        required property var modelData
-                        width: dock.cellSize
+                        required property string appKey
+                        required property string label
+                        required property string iconSource
+                        required property string address
+                        required property bool running
+                        required property bool focused
+                        required property bool closing
+                        property bool appeared: false
+                        width: closing || !appeared ? 0 : dock.cellSize
                         height: dock.cellSize
+                        opacity: closing || !appeared ? 0 : 1
+                        scale: closing || !appeared ? 0.65 : 1
+
+                        Component.onCompleted: Qt.callLater(function() {
+                            dockItem.appeared = true;
+                        })
+                        Behavior on width {
+                            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+                        }
+                        Behavior on opacity {
+                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                        }
+                        Behavior on scale {
+                            NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+                        }
+                        Timer {
+                            interval: 210
+                            running: dockItem.closing
+                            onTriggered: dock.removeClosing(dockItem.appKey)
+                        }
 
                         Rectangle {
                             anchors.fill: parent
                             radius: Math.round(height / 3)
-                            color: dockMouse.containsMouse ? "#1c596574"
-                                : (modelData.focused ? "#14596574" : "transparent")
+                            color: dockItem.closing ? "transparent"
+                                : (dockMouse.containsMouse ? "#1c596574"
+                                    : (dockItem.focused ? "#14596574" : "transparent"))
                         }
 
                         Image {
@@ -178,27 +259,16 @@ PanelWindow {
                             width: dock.iconSize
                             height: width
                             anchors.horizontalCenter: parent.horizontalCenter
-                            y: dockMouse.containsMouse ? Math.round(3 * Config.uiScale)
-                                : Math.round(5 * Config.uiScale)
-                            source: modelData.icon || Icon.getPath("window-generic")
+                            y: (dock.cellSize - dock.iconSize) / 2
+                            scale: dockMouse.containsMouse ? 1.16 : 1
+                            source: dockItem.iconSource || Icon.getPath("window-generic")
                             sourceSize: Qt.size(64, 64)
                             fillMode: Image.PreserveAspectFit
                             asynchronous: true
                             smooth: true
-                            Behavior on y {
-                                NumberAnimation { duration: 130; easing.type: Easing.OutCubic }
+                            Behavior on scale {
+                                NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
                             }
-                        }
-
-                        Rectangle {
-                            visible: !!modelData.running
-                            width: Math.round(3 * Config.uiScale)
-                            height: width
-                            radius: width / 2
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.bottom: parent.bottom
-                            anchors.bottomMargin: 3
-                            color: modelData.focused ? "#232a33" : "#6a737e"
                         }
 
                         MouseArea {
@@ -207,12 +277,17 @@ PanelWindow {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             Accessible.role: Accessible.Button
-                            Accessible.name: modelData.name
-                            onClicked: dock.activate(modelData)
+                            Accessible.name: dockItem.label
+                            enabled: !dockItem.closing
+                            onClicked: {
+                                const app = dock.apps.find(item => item.key === dockItem.appKey);
+                                if (app)
+                                    dock.activate(app);
+                            }
                         }
                         ToolTip.visible: dockMouse.containsMouse
                         ToolTip.delay: 600
-                        ToolTip.text: modelData.name
+                        ToolTip.text: dockItem.label
                     }
                 }
             }

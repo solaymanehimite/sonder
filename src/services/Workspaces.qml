@@ -32,7 +32,8 @@ Singleton {
             const workspace = window.workspace;
             return {
                 id: window.address,
-                app_id: raw.class || raw.initialClass || "",
+                app_id: raw.class || raw.initialClass
+                    || (window.wayland ? window.wayland.appId : ""),
                 workspace_id: workspace ? workspace.id : -1,
                 is_focused: window.activated,
                 title: window.title
