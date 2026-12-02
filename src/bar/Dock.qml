@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
+import Quickshell.Io
 import QtQuick
 import QtQuick.Controls
 
@@ -22,6 +23,10 @@ PanelWindow {
     property string appSignature: ""
 
     ListModel { id: dockModel }
+
+    Process {
+        id: trashProcess
+    }
 
     function modelIndex(key) {
         for (let i = 0; i < dockModel.count; i++) {
@@ -163,6 +168,22 @@ PanelWindow {
         }
     }
 
+    function trashDroppedUrls(urls) {
+        const paths = [];
+        for (let i = 0; i < urls.length; i++) {
+            const url = String(urls[i]);
+            if (!url.startsWith("file://"))
+                continue;
+            const path = decodeURIComponent(url.replace(/^file:\/\//, ""));
+            if (path && paths.indexOf(path) === -1)
+                paths.push(path);
+        }
+        if (paths.length === 0)
+            return;
+        trashProcess.command = ["gio", "trash"].concat(paths);
+        trashProcess.running = true;
+    }
+
     onDesktopAppsChanged: refresh()
     Component.onCompleted: refresh()
     Connections {
@@ -177,7 +198,8 @@ PanelWindow {
     Rectangle {
         id: dockSurface
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(dock.maxWidth, dockRow.implicitWidth + 2 * dock.inset)
+        width: Math.min(dock.maxWidth, dockRow.implicitWidth + 2 * dock.inset
+            + dock.cellSize + dock.spacingSize)
         height: parent.height
         radius: Math.round(17 * Config.uiScale)
         color: "transparent"
@@ -248,9 +270,40 @@ PanelWindow {
             }
         }
 
+        DropArea {
+            id: trashDrop
+            x: dock.inset + dockRow.implicitWidth + dock.spacingSize
+            anchors.verticalCenter: parent.verticalCenter
+            width: dock.cellSize
+            height: dock.cellSize
+            z: 3
+
+            onDropped: function(drop) {
+                dock.trashDroppedUrls(drop.urls || []);
+                if (drop.acceptProposedAction)
+                    drop.acceptProposedAction();
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: Math.round(height / 3)
+                color: "transparent"
+
+                Image {
+                    anchors.centerIn: parent
+                    width: dock.iconSize
+                    height: width
+                    source: Icon.getPath("trash")
+                    sourceSize: Qt.size(64, 64)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                }
+            }
+        }
+
         Flickable {
             anchors.fill: parent
             anchors.margins: dock.inset
+            anchors.rightMargin: dock.cellSize + dock.spacingSize
             clip: true
             contentWidth: dockRow.implicitWidth
             contentHeight: dock.cellSize
