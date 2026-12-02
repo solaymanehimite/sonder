@@ -84,6 +84,11 @@ PanelWindow {
 
     property string searchQuery: ""
     property string launcherMode: "apps"
+    property var selectedAppEntry: null
+    property string previousAppQuery: ""
+    property int previousAppIndex: 0
+    property int actionsMenuHeight: 0
+    readonly property bool appActionsMode: launcherMode === "appActions"
     property int selectedIndex: 0
     property int wallpaperIndex: 0
     property bool modeTransitioning: false
@@ -102,10 +107,24 @@ PanelWindow {
     readonly property int menuWidth: Math.round(
         (launcherMode === "wallpapers" ? 640 : 320) * Config.uiScale)
     readonly property bool actionSearch: notch.searchQuery.startsWith(">")
-    readonly property bool calculatorActive: Calculator.active
+    readonly property bool calculatorActive: !appActionsMode && Calculator.active
         && Calculator.query === notch.searchQuery.trim()
     readonly property var launcherEntries: {
         const query = notch.searchQuery.trim().toLowerCase();
+        if (notch.appActionsMode) {
+            if (!notch.selectedAppEntry)
+                return [];
+            const actions = [{
+                name: "Launch app",
+                isAppLaunchAction: true
+            }, {
+                name: Config.isDockFavorite(notch.selectedAppEntry.id)
+                    ? "Unpin from dock" : "Pin to dock",
+                isAppPinAction: true
+            }];
+            return actions.filter(action => !query
+                || action.name.toLowerCase().includes(query));
+        }
         if (notch.calculatorActive) {
             return [{
                 name: Calculator.evaluating ? ". . ."
@@ -170,7 +189,8 @@ PanelWindow {
     // grew; only the wallpaper panel uses the global UI scale here.
     readonly property int menuHeight: launcherMode === "wallpapers"
         ? Math.round(250 * Config.uiScale)
-        : Math.max(104, Math.min(392,
+        : appActionsMode ? actionsMenuHeight
+        : Math.max(launcherMode === "apps" ? 140 : 104, Math.min(392,
             68 + Math.max(1, launcherEntries.length) * 36))
     property string osdMode: ""
     property bool displaying: false
@@ -193,6 +213,11 @@ PanelWindow {
     }
 
     function launcherIcon(entry) {
+        if (entry.isAppLaunchAction)
+            return Quickshell.iconPath(notch.selectedAppEntry.icon, true)
+                || Icon.getPath("window-generic");
+        if (entry.isAppPinAction)
+            return Icon.getPath("pin");
         if (entry.isCalculatorResult)
             return Icon.getPath("calculator");
         if (entry.isWallpaperAction)
@@ -209,6 +234,15 @@ PanelWindow {
     function activateLauncherEntry(entry) {
         if (!entry)
             return;
+        if (entry.isAppLaunchAction) {
+            notch.selectedAppEntry.execute();
+            notch.toggleMenu();
+            return;
+        }
+        if (entry.isAppPinAction) {
+            Config.toggleDockFavorite(String(notch.selectedAppEntry.id));
+            return;
+        }
         if (entry.isCalculatorResult) {
             if (Calculator.result) {
                 Calculator.copy();
@@ -372,6 +406,29 @@ PanelWindow {
         wifiConnect.command = ["nmcli", "device", "wifi", "connect",
             pendingWifiSsid, "password", wifiPassword];
         wifiConnect.running = true;
+    }
+
+    function openAppActions(entry) {
+        if (launcherMode !== "apps" || !entry || entry.isActionPrefix
+                || typeof entry.execute !== "function")
+            return;
+        actionsMenuHeight = menuHeight;
+        previousAppQuery = searchQuery;
+        previousAppIndex = selectedIndex;
+        selectedAppEntry = entry;
+        launcherMode = "appActions";
+        searchQuery = "";
+        selectedIndex = 0;
+        Qt.callLater(function() { searchInput.forceActiveFocus(); });
+    }
+
+    function closeAppActions() {
+        searchQuery = previousAppQuery;
+        launcherMode = "apps";
+        Qt.callLater(function() {
+            selectedIndex = Math.min(previousAppIndex, launcherEntries.length - 1);
+            searchInput.forceActiveFocus();
+        });
     }
 
     function openAppSearch() {
@@ -653,7 +710,8 @@ PanelWindow {
         Column {
             id: launcher
             readonly property bool active: notch.menuOpen
-                && (notch.launcherMode === "apps" || notch.wifiMode)
+                && (notch.launcherMode === "apps" || notch.appActionsMode
+                    || notch.wifiMode)
             visible: active || opacity > 0
             enabled: active
             opacity: active ? 1 : 0
@@ -707,11 +765,18 @@ PanelWindow {
                     else {
                         notch.searchQuery = text;
                         notch.selectedIndex = 0;
-                        Calculator.evaluate(text);
+                        if (notch.launcherMode === "apps")
+                            Calculator.evaluate(text);
                     }
                 }
                 Keys.onPressed: function(event) {
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    if (event.key === Qt.Key_B && (event.modifiers & Qt.ControlModifier)) {
+                        if (notch.appActionsMode)
+                            notch.closeAppActions();
+                        else
+                            notch.openAppActions(notch.launcherEntries[notch.selectedIndex]);
+                        event.accepted = true;
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                         if (notch.wifiPasswordMode)
                             notch.submitWifiPassword();
                         else if (notch.launcherEntries.length > 0)
@@ -731,6 +796,8 @@ PanelWindow {
                             notch.wifiPasswordMode = false;
                             notch.wifiPassword = "";
                             searchInput.clear();
+                        } else if (notch.appActionsMode) {
+                            notch.closeAppActions();
                         } else {
                             notch.toggleMenu();
                         }
@@ -744,8 +811,10 @@ PanelWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     text: notch.wifiPasswordMode
                         ? "Password for " + notch.pendingWifiSsid
-                        : (notch.wifiMode ? "Search Wi-Fi networks"
-                            : "Search applications")
+                        : notch.appActionsMode
+                            ? "Actions for " + notch.selectedAppEntry.name
+                            : (notch.wifiMode ? "Search Wi-Fi networks"
+                                : "Search applications")
                     color: Theme.textQuiet
                     visible: !searchInput.text
                     font: searchInput.font
@@ -762,7 +831,7 @@ PanelWindow {
                     clip: true
                     model: ScriptModel {
                         values: notch.launcherEntries
-                        onValuesChanged: notch.selectedIndex = 0
+                        onValuesChanged: if (!notch.appActionsMode) notch.selectedIndex = 0
                     }
                     currentIndex: notch.selectedIndex
                     cacheBuffer: 72
@@ -870,7 +939,14 @@ PanelWindow {
                     }
 
                             Keys.onPressed: function(event) {
-                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                if (event.key === Qt.Key_B
+                                        && (event.modifiers & Qt.ControlModifier)) {
+                                    if (notch.appActionsMode)
+                                        notch.closeAppActions();
+                                    else
+                                        notch.openAppActions(modelData);
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                                     notch.activateLauncherEntry(modelData);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Down) {
@@ -882,7 +958,10 @@ PanelWindow {
                                     notch.selectedIndex = Math.max(0, notch.selectedIndex - 1);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Escape) {
-                                    notch.toggleMenu();
+                                    if (notch.appActionsMode)
+                                        notch.closeAppActions();
+                                    else
+                                        notch.toggleMenu();
                                     event.accepted = true;
                                 }
                             }

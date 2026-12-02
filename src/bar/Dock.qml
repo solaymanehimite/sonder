@@ -169,6 +169,10 @@ PanelWindow {
         target: Workspaces
         function onWindowsChanged() { dock.refresh(); }
     }
+    Connections {
+        target: Config
+        function onDockFavoritesChanged() { dock.refresh(); }
+    }
 
     Rectangle {
         id: dockSurface
@@ -179,21 +183,68 @@ PanelWindow {
         color: "transparent"
         clip: true
 
-        Rectangle {
+        // Draw only the rounded upper rim and sides. The stroke fades as it
+        // descends, leaving the lower edge visually open.
+        Canvas {
+            id: dockOutline
             anchors.fill: parent
-            radius: dockSurface.radius
-            color: "transparent"
-            gradient: Gradient {
-                GradientStop { position: 0; color: "#18ffffff" }
-                GradientStop {
-                    position: Math.min(0.25, 8 / dockSurface.height)
-                    color: "transparent"
-                }
-                GradientStop {
-                    position: Math.max(0.75, 1 - 8 / dockSurface.height)
-                    color: "transparent"
-                }
-                GradientStop { position: 1; color: "#18000000" }
+            contextType: Canvas.Context2D
+            antialiasing: true
+
+            function redraw() { requestPaint(); }
+            onWidthChanged: redraw()
+            onHeightChanged: redraw()
+            Component.onCompleted: redraw()
+
+            onPaint: {
+                const ctx = getContext("2d");
+                const inset = 0.5;
+                const radius = Math.min(dockSurface.radius, width / 2, height / 2);
+                const bottom = height - 4;
+                const fade = ctx.createLinearGradient(0, 0, 0, height);
+                fade.addColorStop(0.0, "#28ffffff");
+                fade.addColorStop(0.18, "#16ffffff");
+                fade.addColorStop(0.62, "#05ffffff");
+                fade.addColorStop(1.0, "transparent");
+
+                ctx.clearRect(0, 0, width, height);
+                // Keep the upper rim as one continuous path so the rounded
+                // corners are not painted twice and made brighter.
+                ctx.beginPath();
+                ctx.moveTo(inset, bottom);
+                ctx.lineTo(inset, radius);
+                ctx.quadraticCurveTo(inset, inset, radius, inset);
+                ctx.lineTo(width - radius, inset);
+                ctx.quadraticCurveTo(width - inset, inset,
+                    width - inset, radius);
+                ctx.lineTo(width - inset, bottom);
+                ctx.strokeStyle = fade;
+                ctx.lineWidth = 1;
+                ctx.lineCap = "round";
+                ctx.lineJoin = "round";
+                ctx.stroke();
+
+                // A separate lower rim keeps the bottom edge softly framed.
+                // Its side sections fade upward so they do not compete with
+                // the brighter upper outline.
+                const lowerTop = Math.max(height * 0.58, radius);
+                const lowerFade = ctx.createLinearGradient(0, 0, 0, height);
+                lowerFade.addColorStop(0.0, "transparent");
+                lowerFade.addColorStop(0.58, "#01ffffff");
+                lowerFade.addColorStop(0.86, "#04ffffff");
+                lowerFade.addColorStop(1.0, "#0bffffff");
+
+                ctx.beginPath();
+                ctx.moveTo(inset, lowerTop);
+                ctx.lineTo(inset, height - radius);
+                ctx.quadraticCurveTo(inset, height - inset,
+                    radius, height - inset);
+                ctx.lineTo(width - radius, height - inset);
+                ctx.quadraticCurveTo(width - inset, height - inset,
+                    width - inset, height - radius);
+                ctx.lineTo(width - inset, lowerTop);
+                ctx.strokeStyle = lowerFade;
+                ctx.stroke();
             }
         }
 

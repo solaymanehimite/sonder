@@ -1,6 +1,7 @@
 pragma Singleton
 
 import Quickshell
+import Quickshell.Io
 import QtQuick
 
 Singleton {
@@ -9,8 +10,44 @@ Singleton {
     readonly property string iconDirectory: Quickshell.shellDir + "/assets/icons"
     readonly property string wallpaperDirectory: Quickshell.env("HOME") + "/Pictures/Wallpapers"
     readonly property string themeFile: Quickshell.shellDir + "/theme.conf"
-    // Desktop entry IDs shown in the dock even when their apps are closed.
-    readonly property var dockFavorites: ["org.mozilla.firefox", "org.gnome.Nautilus", "Alacritty"]
+    // Defaults are used until a user changes the dock. Keep personal pins
+    // outside the tracked shell configuration.
+    property var dockFavorites: ["org.mozilla.firefox", "org.gnome.Nautilus", "Alacritty"]
+
+    FileView {
+        id: dockFavoritesFile
+        path: Quickshell.statePath("dock-favorites.json")
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const saved = JSON.parse(text());
+                if (Array.isArray(saved) && saved.every(id => typeof id === "string"))
+                    Config.dockFavorites = saved;
+            } catch (error) {
+                console.warn("Invalid dock favorites:", error);
+            }
+        }
+    }
+
+    function isDockFavorite(id) {
+        const key = String(id || "").toLowerCase().replace(/\.desktop$/, "");
+        return dockFavorites.some(favorite =>
+            String(favorite).toLowerCase().replace(/\.desktop$/, "") === key);
+    }
+
+    function toggleDockFavorite(id) {
+        if (!id)
+            return;
+        const favorites = isDockFavorite(id)
+            ? dockFavorites.filter(favorite =>
+                String(favorite).toLowerCase().replace(/\.desktop$/, "")
+                    !== String(id).toLowerCase().replace(/\.desktop$/, ""))
+            : [...dockFavorites, id];
+        dockFavorites = favorites;
+        dockFavoritesFile.setText(JSON.stringify(favorites) + "\n");
+    }
 
     // Shared layout, shape, and motion tokens.
     readonly property int barGap: 10
