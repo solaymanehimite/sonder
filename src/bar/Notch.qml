@@ -50,13 +50,20 @@ PanelWindow {
 
     // Keep the window geometry still throughout both menu modes and their
     // transitions. The blur region also stays active for the idle notch.
-    anchors.top: true
+    anchors { top: true; left: true }
+    margins {
+        top: notch.chatOffsetY
+        left: Math.round((notch.screen.width - notch.implicitWidth) / 2)
+            + notch.chatOffsetX
+    }
     implicitWidth: Math.ceil(640 * Config.uiScale + 36)
     implicitHeight: Math.ceil(notch.centeredTopPadding
-        + Math.max(392, Math.round(250 * Config.uiScale)) + 16)
+        + Math.max(480, notch.chatHeight) + 16)
 
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: menuOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: menuOpen
+        ? (chatMode ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive)
+        : WlrKeyboardFocus.None
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "quickshell-notch-launcher"
     BackgroundEffect.blurRegion: Region {
@@ -68,7 +75,7 @@ PanelWindow {
     // Outside-click dismissal uses an unblurred layer below the notch.
     PanelWindow {
         screen: notch.screen
-        visible: notch.menuOpen
+        visible: notch.menuOpen && !notch.chatMode
         color: "transparent"
         anchors { top: true; bottom: true; left: true; right: true }
         WlrLayershell.layer: WlrLayer.Top
@@ -83,6 +90,28 @@ PanelWindow {
 
     property string searchQuery: ""
     property string launcherMode: "apps"
+    property bool chatMode: false
+    property bool chatBusy: false
+    property string chatReply: ""
+    property string chatError: ""
+    property var chatMessages: []
+    readonly property color chatGray: "#454548"
+    property string chatSession: ""
+    property int chatOffsetX: 0
+    property int chatOffsetY: 0
+    property int dragStartX: 0
+    property int dragStartY: 0
+    property real dragPointerX: 0
+    property real dragPointerY: 0
+    readonly property int chatWidth: Math.min(Math.round(410 * Config.uiScale),
+        Math.max(280, screen.width - 36))
+    readonly property int chatHeight: Math.min(Math.round(460 * Config.uiScale),
+        Math.max(260, screen.height - centeredTopPadding - 36))
+    readonly property bool askPiAvailable: {
+        const query = searchQuery.trim();
+        return launcherMode === "apps" && !actionSearch && !calculatorActive
+            && query.length > 0 && launcherEntries.some(entry => entry.isAskPi);
+    }
     property var selectedAppEntry: null
     property string previousAppQuery: ""
     property int previousAppIndex: 0
@@ -119,6 +148,8 @@ PanelWindow {
     readonly property bool actionSearch: notch.searchQuery.startsWith(">")
     readonly property bool calculatorActive: !appActionsMode && Calculator.active
         && Calculator.query === notch.searchQuery.trim()
+        && !/^(what|why|how|explain|tell|write|summarize|can|please|who|where|when)\b/i
+            .test(notch.searchQuery.trim())
     readonly property var launcherEntries: {
         const query = notch.searchQuery.trim().toLowerCase();
         if (notch.appActionsMode) {
@@ -177,6 +208,8 @@ PanelWindow {
         };
         if (!query || action.name.toLowerCase().includes(query))
             apps.push(action);
+        if (query && apps.length === 0)
+            return [{ name: "Ask Pi", isAskPi: true }];
         return apps.sort((a, b) => String(a.name).localeCompare(String(b.name)));
     }
     readonly property int osdHeight: Math.round(34 * Config.uiScale)
@@ -189,9 +222,10 @@ PanelWindow {
     // Keep the notch's corner radius unchanged while it expands.
     readonly property int notchCornerRadius: Math.round(osdHeight / 2)
     readonly property int menuCornerRadius: 24
-    readonly property int menuHeight: appActionsMode ? actionsMenuHeight
+    readonly property int menuHeight: chatMode ? chatHeight
+        : (appActionsMode ? actionsMenuHeight
         : Math.max(104, Math.min(392,
-            68 + Math.max(1, launcherEntries.length) * 36))
+            68 + Math.max(1, launcherEntries.length) * 36)))
     property string osdMode: ""
     property bool displaying: false
     property bool osdClosing: false
@@ -223,6 +257,8 @@ PanelWindow {
     }
 
     function launcherIcon(entry) {
+        if (entry.isAskPi)
+            return "";
         if (entry.isAppLaunchAction)
             return Quickshell.iconPath(notch.selectedAppEntry.icon, true)
                 || Icon.getPath("window-generic");
@@ -244,6 +280,10 @@ PanelWindow {
     function activateLauncherEntry(entry) {
         if (!entry)
             return;
+        if (entry.isAskPi) {
+            notch.openChat();
+            return;
+        }
         if (entry.isAppLaunchAction) {
             notch.selectedAppEntry.execute();
             notch.toggleMenu();
@@ -283,6 +323,8 @@ PanelWindow {
 
     function toggleMenu() {
         if (notch.menuOpen || notch.menuOpening) {
+            if (notch.chatMode)
+                notch.leaveChat();
             // Keep the popup visible before changing the open state. This
             // prevents a one-frame visible=false gap during the close.
             notch.morphingFromOsd = false;
@@ -305,6 +347,7 @@ PanelWindow {
             notch.osdMode = "";
         notch.displaying = false;
         notch.searchQuery = "";
+        notch.chatMode = false;
         notch.wifiPasswordMode = false;
         notch.wifiPassword = "";
         notch.launcherMode = "apps";
@@ -312,6 +355,103 @@ PanelWindow {
         notch.menuOpening = true;
         notch.menuOpen = true;
         menuAnimationTimer.restart();
+    }
+
+    function openChat() {
+        const question = searchQuery.trim();
+        if (!question || !askPiAvailable)
+            return;
+        chatSession = "notch-" + Date.now() + "-" + Math.floor(Math.random() * 100000);
+        chatMessages = [];
+        chatInput.clear();
+        chatMode = true;
+        chatOffsetX = 0;
+        chatOffsetY = 0;
+        submitChat(question);
+        Qt.callLater(function() { chatInput.forceActiveFocus(); });
+    }
+
+    function submitChat(question) {
+        const text = question.trim();
+        if (!text || chatBusy || !chatMode)
+            return;
+        chatMessages = [...chatMessages, { role: "user", text: text }];
+        chatReply = "";
+        chatError = "";
+        chatBusy = true;
+        chatProcess.command = ["python3", Quickshell.shellDir + "/scripts/ask-pi.py",
+            chatSession, text];
+        chatProcess.running = true;
+        Qt.callLater(function() { chatScroll.contentY = Math.max(0, chatScroll.contentHeight - chatScroll.height); });
+    }
+
+    function leaveChat() {
+        chatProcess.running = false;
+        chatBusy = false;
+        chatMode = false;
+        chatReply = "";
+        chatError = "";
+        chatMessages = [];
+        chatSession = "";
+        chatInput.clear();
+        chatOffsetX = 0;
+        chatOffsetY = 0;
+    }
+
+    Behavior on chatOffsetX {
+        enabled: !chatMode
+        NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+    }
+    Behavior on chatOffsetY {
+        enabled: !chatMode
+        NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+    }
+
+    Process {
+        id: chatProcess
+        stdout: SplitParser {
+            onRead: function(line) {
+                if (!notch.chatMode)
+                    return;
+                try {
+                    const event = JSON.parse(line);
+                    if (event.type === "text")
+                        notch.chatReply += event.value;
+                    else if (event.type === "done") {
+                        if (notch.chatReply.trim())
+                            notch.chatMessages = [...notch.chatMessages,
+                                { role: "assistant", text: notch.chatReply.trim() }];
+                        notch.chatReply = "";
+                        notch.chatBusy = false;
+                    } else if (event.type === "error") {
+                        notch.chatError = event.value;
+                        notch.chatBusy = false;
+                    }
+                } catch (error) {
+                    console.warn("Invalid Pi response:", error);
+                }
+            }
+        }
+        stderr: StdioCollector {
+            id: chatStderr
+        }
+        onExited: function(exitCode) {
+            if (notch.chatMode && notch.chatBusy)
+                chatExitTimer.restart();
+            if (exitCode !== 0 && notch.chatMode)
+                console.warn("Pi exited:", chatStderr.text);
+        }
+    }
+
+    Timer {
+        id: chatExitTimer
+        interval: 120
+        onTriggered: {
+            if (notch.chatMode && notch.chatBusy) {
+                notch.chatBusy = false;
+                notch.chatError = "Pi couldn't answer. Try again.";
+            }
+        }
     }
 
     IpcHandler {
@@ -566,6 +706,10 @@ PanelWindow {
         onTriggered: {
             notch.menuOpening = false;
             notch.menuClosing = false;
+            if (!notch.menuOpen) {
+                notch.chatOffsetX = 0;
+                notch.chatOffsetY = 0;
+            }
             if (notch.menuOpen && notch.osdTransitioning) {
                 notch.osdTransitioning = false;
                 notch.osdMode = "";
@@ -612,7 +756,7 @@ PanelWindow {
         width: notch.wifiScanning
             ? notch.scanningWidth
             : (notch.menuOpen || notch.menuOpening
-                ? notch.menuWidth
+                ? (notch.chatMode ? notch.chatWidth : notch.menuWidth)
                 : (notch.osdLayoutState ? 280 : Math.max(132,
                     Math.round(idleClock.implicitWidth + 32))))
         Behavior on width {
@@ -623,7 +767,10 @@ PanelWindow {
             : (notch.menuOpen || notch.menuOpening
                 ? notch.menuHeight
                 : notch.osdHeight)
-        radius: notch.notchCornerRadius
+        radius: notch.chatMode ? notch.menuCornerRadius : notch.notchCornerRadius
+        Behavior on radius {
+            NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+        }
         color: "transparent"
         border.width: 0
         gradient: Gradient {
@@ -674,6 +821,7 @@ PanelWindow {
         Column {
             id: launcher
             readonly property bool active: notch.menuOpen && !notch.wifiScanning
+                && !notch.chatMode
                 && (notch.launcherMode === "apps" || notch.appActionsMode
                     || notch.wifiMode)
             visible: active || opacity > 0
@@ -842,7 +990,7 @@ PanelWindow {
                         }
 
                         Image {
-                            visible: !modelData.isCalculatorResult
+                            visible: !modelData.isCalculatorResult && !modelData.isAskPi
                             anchors.verticalCenter: parent.verticalCenter
                             width: visible ? 20 : 0
                             height: 20
@@ -862,6 +1010,17 @@ PanelWindow {
                             font.family: Config.fontFamily
                             font.pixelSize: Math.round(15 * Config.uiScale)
                             font.weight: 650
+                        }
+
+                        Text {
+                            visible: !!modelData.isAskPi
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: visible ? 20 : 0
+                            text: "Pi"
+                            color: Theme.notchText
+                            font.family: Config.fontFamily
+                            font.pixelSize: Math.round(13 * Config.uiScale)
+                            font.weight: 700
                         }
 
                         Text {
@@ -942,6 +1101,308 @@ PanelWindow {
                     }
                 }
 
+            }
+        }
+
+        Item {
+            id: chatLayer
+            anchors.fill: parent
+            visible: opacity > 0
+            enabled: notch.chatMode && notch.menuOpen
+            opacity: enabled ? 1 : 0
+            Behavior on opacity {
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            }
+
+            Item {
+                id: chatHeader
+                anchors { top: parent.top; left: parent.left; right: parent.right }
+                height: 56
+
+                Rectangle {
+                    id: backButton
+                    x: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 30
+                    height: 30
+                    radius: 15
+                    color: backMouse.containsMouse ? Theme.barHover : "transparent"
+                    Image {
+                        id: backIcon
+                        anchors.centerIn: parent
+                        width: 18
+                        height: 18
+                        source: Icon.getPath("pi-back")
+                        visible: status === Image.Ready
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        visible: backIcon.status !== Image.Ready
+                        text: "‹"
+                        color: Theme.notchText
+                        font.family: Config.fontFamily
+                        font.pixelSize: 28
+                        font.weight: 400
+                        anchors.verticalCenterOffset: -2
+                    }
+                    MouseArea {
+                        id: backMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: notch.toggleMenu()
+                    }
+                }
+
+                Item {
+                    anchors { left: backButton.right; right: parent.right; top: parent.top; bottom: parent.bottom }
+                    DragHandler {
+                        target: null
+                        cursorShape: Qt.OpenHandCursor
+
+                        function pointerPosition() {
+                            // Global fields are not exposed by this Quickshell DragHandler.
+                            return chatHeader.mapToGlobal(
+                                centroid.position.x, centroid.position.y);
+                        }
+
+                        function followPointer() {
+                            if (!active || !notch.chatMode)
+                                return;
+                            const center = (notch.screen.width - notch.implicitWidth) / 2;
+                            const surfaceLeft = (notch.implicitWidth - notch.chatWidth) / 2;
+                            const point = pointerPosition();
+                            notch.chatOffsetX = Math.round(Math.max(-center - surfaceLeft + 8,
+                                Math.min(notch.screen.width - center - surfaceLeft - notch.chatWidth - 8,
+                                    notch.dragStartX + point.x - notch.dragPointerX)));
+                            notch.chatOffsetY = Math.round(Math.max(-notch.centeredTopPadding + 8,
+                                Math.min(notch.screen.height - notch.centeredTopPadding - notch.chatHeight - 8,
+                                    notch.dragStartY + point.y - notch.dragPointerY)));
+                        }
+
+                        onActiveChanged: {
+                            if (active) {
+                                notch.dragStartX = notch.chatOffsetX;
+                                notch.dragStartY = notch.chatOffsetY;
+                                const point = pointerPosition();
+                                notch.dragPointerX = point.x;
+                                notch.dragPointerY = point.y;
+                            }
+                        }
+                        onCentroidChanged: followPointer()
+                    }
+                }
+            }
+
+            Flickable {
+                id: chatScroll
+                anchors {
+                    top: chatHeader.bottom
+                    bottom: chatComposer.top
+                    left: parent.left
+                    right: parent.right
+                    leftMargin: 22
+                    rightMargin: 22
+                    bottomMargin: 10
+                }
+                clip: true
+                contentHeight: chatContent.height
+                property real previousContentHeight: 0
+                boundsBehavior: Flickable.StopAtBounds
+                onContentHeightChanged: {
+                    if (contentY + height >= previousContentHeight - 32)
+                        contentY = Math.max(0, contentHeight - height);
+                    previousContentHeight = contentHeight;
+                }
+
+                Column {
+                    id: chatContent
+                    width: chatScroll.width
+                    spacing: 18
+
+                    Repeater {
+                        model: notch.chatMessages
+                        delegate: Item {
+                            required property var modelData
+                            width: chatContent.width
+                            height: messageText.implicitHeight + (modelData.role === "user" ? 20 : 0)
+
+                            Rectangle {
+                                visible: modelData.role === "user"
+                                anchors { top: parent.top; right: parent.right }
+                                width: Math.min(parent.width * 0.87, messageText.implicitWidth + 26)
+                                height: parent.height
+                                radius: 17
+                                bottomRightRadius: 0
+                                color: notch.chatGray
+                            }
+                            Text {
+                                id: messageText
+                                anchors {
+                                    top: parent.top
+                                    topMargin: modelData.role === "user" ? 10 : 0
+                                    right: modelData.role === "user" ? parent.right : undefined
+                                    left: modelData.role === "user" ? undefined : parent.left
+                                    rightMargin: modelData.role === "user" ? 13 : 0
+                                }
+                                width: Math.min(chatContent.width * (modelData.role === "user" ? 0.87 : 1) - 26,
+                                    implicitWidth)
+                                text: modelData.text
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: Theme.notchText
+                                font.family: Config.fontFamily
+                                font.pixelSize: Math.round(15 * Config.uiScale)
+                                font.weight: 600
+                                lineHeight: 1.25
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: notch.chatBusy || notch.chatReply.length > 0 || notch.chatError.length > 0
+                        width: chatContent.width
+                        text: notch.chatReply
+                            ? notch.chatReply + (notch.chatError ? "\n\n" + notch.chatError : "")
+                            : (notch.chatError || "· · ·")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: notch.chatError ? Theme.danger : Theme.notchText
+                        font.family: Config.fontFamily
+                        font.pixelSize: Math.round(15 * Config.uiScale)
+                        font.weight: 600
+                        lineHeight: 1.25
+                        opacity: notch.chatBusy && !notch.chatReply ? 0.7 : 1
+                    }
+                }
+            }
+
+            Rectangle {
+                id: chatComposer
+                readonly property bool hasDraft: !!chatInput.text.trim()
+                property real sendInset: hasDraft ? 44 : 0
+                Behavior on sendInset {
+                    enabled: notch.chatMode
+                    NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+                }
+                anchors {
+                    bottom: parent.bottom
+                    left: parent.left
+                    bottomMargin: 14
+                    leftMargin: 16
+                }
+                width: parent.width - anchors.leftMargin - 16 - sendInset
+                height: Math.max(40, Math.min(96, chatInput.contentHeight + 16))
+                radius: Math.max(0, surface.radius - 10)
+                color: Qt.rgba(notch.chatGray.r, notch.chatGray.g,
+                    notch.chatGray.b, 0.55)
+
+                Flickable {
+                    id: chatInputScroll
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        top: parent.top
+                        bottom: parent.bottom
+                        leftMargin: 15
+                        rightMargin: 15
+                        topMargin: 9
+                        bottomMargin: 7
+                    }
+                    clip: true
+                    contentHeight: chatInput.height
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    TextEdit {
+                        id: chatInput
+                        width: chatInputScroll.width
+                        height: contentHeight
+                        color: Theme.notchText
+                        selectionColor: Theme.selection
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        font.family: Config.fontFamily
+                        font.pixelSize: Math.round(15 * Config.uiScale)
+                        font.weight: 600
+                        onCursorRectangleChanged: {
+                            chatInputScroll.contentY = Math.max(0, Math.min(
+                                chatInputScroll.contentHeight - chatInputScroll.height,
+                                cursorRectangle.y + cursorRectangle.height - chatInputScroll.height));
+                        }
+                        Keys.onPressed: function(event) {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                    && !(event.modifiers & Qt.ShiftModifier)) {
+                                const question = chatInput.text;
+                                if (!notch.chatBusy && question.trim()) {
+                                    chatInput.clear();
+                                    notch.submitChat(question);
+                                }
+                                event.accepted = true;
+                            } else if (event.key === Qt.Key_Escape) {
+                                notch.toggleMenu();
+                                event.accepted = true;
+                            }
+                        }
+                        Text {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            text: "Ask Pi"
+                            color: Theme.notchText
+                            visible: !chatInput.text
+                            font: chatInput.font
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: sendButton
+                anchors {
+                    right: parent.right
+                    rightMargin: 16
+                    verticalCenter: chatComposer.verticalCenter
+                }
+                width: 36
+                height: 36
+                radius: 18
+                color: Theme.notchText
+                opacity: chatComposer.hasDraft ? (notch.chatBusy ? 0.5 : 1) : 0
+                scale: chatComposer.hasDraft ? 1 : 0.7
+                visible: opacity > 0
+                Behavior on opacity {
+                    NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+                }
+                Behavior on scale {
+                    NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+                }
+                Image {
+                    id: sendIcon
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    source: Icon.getPath("pi-send")
+                    visible: status === Image.Ready
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: sendIcon.status !== Image.Ready
+                    text: "↑"
+                    color: Theme.panelSurface
+                    font.family: Config.fontFamily
+                    font.pixelSize: 19
+                    font.weight: 600
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: chatComposer.hasDraft && !notch.chatBusy
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        const question = chatInput.text;
+                        chatInput.clear();
+                        notch.submitChat(question);
+                    }
+                }
             }
         }
 
