@@ -95,6 +95,19 @@ PanelWindow {
     property string wifiPassword: ""
     property string wifiError: ""
     property bool wifiTryingSaved: false
+    property bool wifiScanning: false
+    property bool wifiScanOutputDone: false
+    property bool wifiScanExited: false
+    property bool wifiScanReady: false
+    TextMetrics {
+        id: scanningLabelMetrics
+        text: "Scanning networks"
+        font.family: Config.fontFamily
+        font.pixelSize: Math.round(15 * Config.uiScale)
+        font.weight: 550
+    }
+    readonly property int scanningWidth: Math.round(
+        scanningLabelMetrics.advanceWidth + 18 + Config.space8 + 32)
     readonly property var wifiFilteredNetworks: {
         const query = searchQuery.trim().toLowerCase();
         return wifiNetworks.filter(network => !query
@@ -194,8 +207,19 @@ PanelWindow {
     onMenuOpenChanged: {
         if (menuOpen) {
             selectedIndex = 0;
-            Qt.callLater(function() { searchInput.forceActiveFocus(); });
+            Qt.callLater(function() {
+                appListView.positionViewAtBeginning();
+                searchInput.forceActiveFocus();
+            });
         }
+    }
+
+    function moveSelection(delta) {
+        const count = notch.launcherEntries.length;
+        if (count === 0)
+            return;
+        notch.selectedIndex = Math.max(0, Math.min(count - 1, notch.selectedIndex + delta));
+        appListView.positionViewAtIndex(notch.selectedIndex, ListView.Contain);
     }
 
     function launcherIcon(entry) {
@@ -266,6 +290,7 @@ PanelWindow {
             notch.menuClosing = true;
             notch.menuOpening = false;
             notch.wifiPasswordMode = false;
+            notch.wifiScanning = false;
             notch.menuOpen = false;
             menuAnimationTimer.restart();
             return;
@@ -325,14 +350,33 @@ PanelWindow {
     }
 
     function openWifiMode() {
-        launcherMode = "wifi";
         wifiPasswordMode = false;
         wifiPassword = "";
         searchQuery = "";
         selectedIndex = 0;
         wifiError = "";
+        wifiNetworks = [];
+        wifiScanOutputDone = false;
+        wifiScanExited = false;
+        wifiScanReady = false;
+        wifiScanning = true;
+        wifiScanMinTimer.restart();
         wifiScan.running = true;
-        Qt.callLater(function() { searchInput.forceActiveFocus(); });
+        Qt.callLater(function() {
+            if (notch.wifiScanning)
+                scanningLayer.forceActiveFocus();
+        });
+    }
+
+    function maybeFinishWifiScan() {
+        if (!wifiScanning || !wifiScanReady || wifiScanMinTimer.running)
+            return;
+        launcherMode = "wifi";
+        wifiScanning = false;
+        Qt.callLater(function() {
+            if (notch.menuOpen && notch.wifiMode && !notch.wifiPasswordMode)
+                searchInput.forceActiveFocus();
+        });
     }
 
     function connectWifi(network) {
@@ -373,7 +417,8 @@ PanelWindow {
         searchQuery = previousAppQuery;
         launcherMode = "apps";
         Qt.callLater(function() {
-            selectedIndex = Math.min(previousAppIndex, launcherEntries.length - 1);
+            selectedIndex = Math.max(0, Math.min(previousAppIndex, launcherEntries.length - 1));
+            appListView.positionViewAtIndex(selectedIndex, ListView.Contain);
             searchInput.forceActiveFocus();
         });
     }
@@ -420,12 +465,26 @@ PanelWindow {
                 }
                 wifiNetworks = Object.values(found).sort((a, b) =>
                     b.signal - a.signal || a.ssid.localeCompare(b.ssid));
+                notch.wifiScanOutputDone = true;
+                if (notch.wifiScanExited)
+                    notch.wifiScanReady = true;
+                notch.maybeFinishWifiScan();
             }
         }
         onExited: function(exitCode) {
             if (exitCode !== 0 && wifiNetworks.length === 0)
                 wifiError = "Unable to scan for networks";
+            notch.wifiScanExited = true;
+            if (notch.wifiScanOutputDone)
+                notch.wifiScanReady = true;
+            notch.maybeFinishWifiScan();
         }
+    }
+
+    Timer {
+        id: wifiScanMinTimer
+        interval: 550
+        onTriggered: notch.maybeFinishWifiScan()
     }
 
     Process {
@@ -550,16 +609,20 @@ PanelWindow {
                 epsilon: 0.01
             }
         }
-        width: notch.menuOpen || notch.menuOpening
-            ? notch.menuWidth
-            : (notch.osdLayoutState ? 280 : Math.max(132,
-                Math.round(idleClock.implicitWidth + 32)))
+        width: notch.wifiScanning
+            ? notch.scanningWidth
+            : (notch.menuOpen || notch.menuOpening
+                ? notch.menuWidth
+                : (notch.osdLayoutState ? 280 : Math.max(132,
+                    Math.round(idleClock.implicitWidth + 32))))
         Behavior on width {
             NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
         }
-        height: notch.menuOpen || notch.menuOpening
-            ? notch.menuHeight
-            : (notch.osdState ? notch.osdHeight : notch.osdHeight)
+        height: notch.wifiScanning
+            ? notch.osdHeight
+            : (notch.menuOpen || notch.menuOpening
+                ? notch.menuHeight
+                : notch.osdHeight)
         radius: notch.notchCornerRadius
         color: "transparent"
         border.width: 0
@@ -610,7 +673,7 @@ PanelWindow {
 
         Column {
             id: launcher
-            readonly property bool active: notch.menuOpen
+            readonly property bool active: notch.menuOpen && !notch.wifiScanning
                 && (notch.launcherMode === "apps" || notch.appActionsMode
                     || notch.wifiMode)
             visible: active || opacity > 0
@@ -618,6 +681,7 @@ PanelWindow {
             opacity: active ? 1 : 0
             scale: active ? 1 : 0.7
             Behavior on opacity {
+                enabled: !notch.wifiScanning
                 SpringAnimation {
                     spring: 11
                     damping: 0.75
@@ -626,6 +690,7 @@ PanelWindow {
                 }
             }
             Behavior on scale {
+                enabled: !notch.wifiScanning
                 SpringAnimation {
                     spring: 14
                     damping: 0.72
@@ -666,6 +731,7 @@ PanelWindow {
                     else {
                         notch.searchQuery = text;
                         notch.selectedIndex = 0;
+                        appListView.positionViewAtBeginning();
                         if (notch.launcherMode === "apps")
                             Calculator.evaluate(text);
                     }
@@ -685,12 +751,10 @@ PanelWindow {
                                 notch.launcherEntries[notch.selectedIndex]);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Down) {
-                        notch.selectedIndex = Math.min(
-                            notch.launcherEntries.length - 1,
-                            notch.selectedIndex + 1);
+                        notch.moveSelection(1);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Up) {
-                        notch.selectedIndex = Math.max(0, notch.selectedIndex - 1);
+                        notch.moveSelection(-1);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Escape) {
                         if (notch.wifiPasswordMode) {
@@ -732,9 +796,12 @@ PanelWindow {
                     clip: true
                     model: ScriptModel {
                         values: notch.launcherEntries
-                        onValuesChanged: if (!notch.appActionsMode) notch.selectedIndex = 0
+                        onValuesChanged: {
+                            if (!notch.appActionsMode)
+                                notch.selectedIndex = 0;
+                            appListView.positionViewAtBeginning();
+                        }
                     }
-                    currentIndex: notch.selectedIndex
                     cacheBuffer: 72
                     boundsBehavior: Flickable.StopAtBounds
                     // Preserve the same 12px inset after the final row both
@@ -851,12 +918,10 @@ PanelWindow {
                                     notch.activateLauncherEntry(modelData);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Down) {
-                                    notch.selectedIndex = Math.min(
-                                        notch.launcherEntries.length - 1,
-                                        notch.selectedIndex + 1);
+                                    notch.moveSelection(1);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Up) {
-                                    notch.selectedIndex = Math.max(0, notch.selectedIndex - 1);
+                                    notch.moveSelection(-1);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Escape) {
                                     if (notch.appActionsMode)
@@ -877,6 +942,79 @@ PanelWindow {
                     }
                 }
 
+            }
+        }
+
+        Item {
+            id: scanningLayer
+            anchors.fill: parent
+            visible: opacity > 0
+            opacity: notch.wifiScanning ? 1 : 0
+            focus: notch.wifiScanning
+            enabled: notch.wifiScanning
+            Behavior on opacity {
+                SpringAnimation {
+                    spring: 11
+                    damping: 0.75
+                    mass: 1.6
+                    epsilon: 0.01
+                }
+            }
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Escape) {
+                    notch.toggleMenu();
+                    event.accepted = true;
+                }
+            }
+
+            Row {
+                id: scanningRow
+                anchors.centerIn: parent
+                spacing: Config.space8
+
+                Item {
+                    width: 18
+                    height: 18
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Canvas {
+                        id: spinnerCanvas
+                        anchors.fill: parent
+                        antialiasing: true
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.reset();
+                            ctx.strokeStyle = Theme.notchText;
+                            ctx.lineWidth = 2.4;
+                            ctx.lineCap = "round";
+                            ctx.beginPath();
+                            ctx.arc(width / 2, height / 2, 7,
+                                -Math.PI / 2, Math.PI);
+                            ctx.stroke();
+                        }
+                        Connections {
+                            target: Theme
+                            function onNotchTextChanged() { spinnerCanvas.requestPaint(); }
+                        }
+                        NumberAnimation on rotation {
+                            from: 0
+                            to: 360
+                            duration: 800
+                            loops: Animation.Infinite
+                            running: notch.wifiScanning
+                        }
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Scanning networks"
+                    color: Theme.notchText
+                    font.family: Config.fontFamily
+                    font.pixelSize: Math.round(15 * Config.uiScale)
+                    font.weight: 550
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
         }
 
