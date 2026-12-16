@@ -95,6 +95,9 @@ PanelWindow {
     property string chatReply: ""
     property string chatError: ""
     property var chatMessages: []
+    property var chatToolNotes: []
+    property var chatAttachments: []
+    property bool chatCapturing: false
     property string chatSession: ""
     property int chatOffsetX: 0
     property int chatOffsetY: 0
@@ -362,6 +365,8 @@ PanelWindow {
             return;
         chatSession = "notch-" + Date.now() + "-" + Math.floor(Math.random() * 100000);
         chatMessages = [];
+        chatToolNotes = [];
+        chatAttachments = [];
         chatInput.clear();
         chatMode = true;
         chatOffsetX = 0;
@@ -370,27 +375,85 @@ PanelWindow {
         Qt.callLater(function() { chatInput.forceActiveFocus(); });
     }
 
+    function attachFile(path) {
+        if (!path || chatAttachments.some(file => file.path === path))
+            return;
+        if (chatAttachments.length >= 3) {
+            chatError = "You can attach up to 3 files.";
+            return;
+        }
+        chatAttachments = [...chatAttachments, {
+            path: path,
+            name: path.includes("/notch-pi-attachments/screenshot-")
+                ? "Screenshot" : (path.split("/").pop() || path),
+            isImage: /\.(png|jpe?g|webp|gif|bmp)$/i.test(path)
+        }];
+        chatError = "";
+    }
+
     function submitChat(question) {
         const text = question.trim();
-        if (!text || chatBusy || !chatMode)
+        const files = chatAttachments.slice();
+        if ((!text && files.length === 0) || chatBusy || !chatMode)
             return;
-        chatMessages = [...chatMessages, { role: "user", text: text }];
+        const display = text + (files.length
+            ? (text ? "\n" : "") + files.map(file => file.name).join(", ") : "");
+        const prompt = text + (files.length
+            ? "\n\nLocal files to inspect using your tools:\n"
+                + files.map(file => file.path).join("\n")
+            : "");
+        chatMessages = [...chatMessages, { role: "user", text: display }];
+        chatAttachments = [];
+        chatToolNotes = [];
         chatReply = "";
         chatError = "";
         chatBusy = true;
         chatProcess.command = ["python3", Quickshell.shellDir + "/scripts/ask-pi.py",
-            chatSession, text];
+            chatSession, prompt];
         chatProcess.running = true;
         Qt.callLater(function() { chatScroll.contentY = Math.max(0, chatScroll.contentHeight - chatScroll.height); });
     }
 
-    function leaveChat() {
-        chatProcess.running = false;
+    function answerHtml(text, notes) {
+        const escape = value => String(value || "").replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            .replace(/\n/g, "<br/>");
+        const tools = notes.length
+            ? "<span style='color:#9da4b0;font-size:12px'>"
+                + notes.map(note => escape(note.text)).join("<br/>") + "</span>"
+            : "";
+        return tools + (tools && text ? "<br/><br/>" : "") + escape(text);
+    }
+
+    function finishReply() {
+        if (chatReply.trim() || chatToolNotes.length)
+            chatMessages = [...chatMessages, { role: "assistant",
+                text: chatReply.trim(), tools: chatToolNotes.slice() }];
+        chatReply = "";
+        chatToolNotes = [];
+    }
+
+    function cancelChat() {
+        if (!chatBusy)
+            return;
         chatBusy = false;
+        chatProcess.running = false;
+        chatExitTimer.stop();
+        chatToolNotes = chatToolNotes.map(note => note.running
+            ? { id: note.id, running: false, text: note.text + "  Stopped" } : note);
+        finishReply();
+    }
+
+    function leaveChat() {
+        cancelChat();
+        captureProcess.running = false;
+        chatCapturing = false;
         chatMode = false;
         chatReply = "";
         chatError = "";
         chatMessages = [];
+        chatToolNotes = [];
+        chatAttachments = [];
         chatSession = "";
         chatInput.clear();
         chatOffsetX = 0;
@@ -410,17 +473,30 @@ PanelWindow {
         id: chatProcess
         stdout: SplitParser {
             onRead: function(line) {
-                if (!notch.chatMode)
+                if (!notch.chatMode || !notch.chatBusy)
                     return;
                 try {
                     const event = JSON.parse(line);
                     if (event.type === "text")
                         notch.chatReply += event.value;
-                    else if (event.type === "done") {
-                        if (notch.chatReply.trim())
-                            notch.chatMessages = [...notch.chatMessages,
-                                { role: "assistant", text: notch.chatReply.trim() }];
-                        notch.chatReply = "";
+                    else if (event.type === "tool_start") {
+                        const detail = event.detail ? "  " + event.detail : "";
+                        notch.chatToolNotes = [...notch.chatToolNotes, {
+                            id: event.id, text: event.value + detail, running: true
+                        }];
+                    } else if (event.type === "tool_end") {
+                        const duration = Number(event.durationMs);
+                        const time = Number.isFinite(duration)
+                            ? (duration < 1000 ? Math.round(duration) + "ms"
+                                : (duration / 1000).toFixed(1) + "s") : "";
+                        notch.chatToolNotes = notch.chatToolNotes.map(note =>
+                            note.id === event.id
+                                ? { id: note.id, running: false,
+                                    text: note.text + (event.isError ? "  Failed" : "")
+                                        + (time ? "  " + time : "") }
+                                : note);
+                    } else if (event.type === "done") {
+                        notch.finishReply();
                         notch.chatBusy = false;
                     } else if (event.type === "error") {
                         notch.chatError = event.value;
@@ -451,6 +527,27 @@ PanelWindow {
                 notch.chatError = "Pi couldn't answer. Try again.";
             }
         }
+    }
+
+    Process {
+        id: captureProcess
+        command: ["python3", Quickshell.shellDir + "/scripts/capture-pi.py"]
+        stdout: SplitParser {
+            onRead: function(line) {
+                if (!notch.chatMode)
+                    return;
+                try {
+                    const result = JSON.parse(line);
+                    if (result.path)
+                        notch.attachFile(result.path);
+                    else if (result.error)
+                        notch.chatError = result.error;
+                } catch (error) {
+                    console.warn("Invalid screenshot response:", error);
+                }
+            }
+        }
+        onExited: notch.chatCapturing = false
     }
 
     IpcHandler {
@@ -1193,11 +1290,11 @@ PanelWindow {
                 }
             }
 
-            Flickable {
+            ListView {
                 id: chatScroll
                 anchors {
                     top: chatHeader.bottom
-                    bottom: chatComposer.top
+                    bottom: notch.chatAttachments.length ? attachmentStrip.top : chatComposer.top
                     left: parent.left
                     right: parent.right
                     leftMargin: 22
@@ -1205,84 +1302,195 @@ PanelWindow {
                     bottomMargin: 10
                 }
                 clip: true
-                contentHeight: chatContent.height
-                property real previousContentHeight: 0
+                spacing: 18
+                cacheBuffer: 500
                 boundsBehavior: Flickable.StopAtBounds
+                property real previousContentHeight: 0
                 onContentHeightChanged: {
                     if (contentY + height >= previousContentHeight - 32)
                         contentY = Math.max(0, contentHeight - height);
                     previousContentHeight = contentHeight;
                 }
+                model: ScriptModel { values: notch.chatMessages }
 
-                Column {
-                    id: chatContent
+                delegate: Item {
+                    required property var modelData
                     width: chatScroll.width
-                    spacing: 18
+                    height: messageText.implicitHeight + (modelData.role === "user" ? 20 : 0)
 
-                    Repeater {
-                        model: notch.chatMessages
-                        delegate: Item {
-                            required property var modelData
-                            width: chatContent.width
-                            height: messageText.implicitHeight + (modelData.role === "user" ? 20 : 0)
-
-                            Rectangle {
-                                visible: modelData.role === "user"
-                                anchors { top: parent.top; right: parent.right }
-                                width: Math.min(parent.width * 0.87, messageText.implicitWidth + 26)
-                                height: parent.height
-                                radius: 17
-                                bottomRightRadius: 0
-                                gradient: Gradient {
-                                    GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.10) }
-                                    GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.02) }
-                                }
-                            }
-                            Text {
-                                id: messageText
-                                anchors {
-                                    top: parent.top
-                                    topMargin: modelData.role === "user" ? 10 : 0
-                                    right: modelData.role === "user" ? parent.right : undefined
-                                    left: modelData.role === "user" ? undefined : parent.left
-                                    rightMargin: modelData.role === "user" ? 13 : 0
-                                }
-                                width: Math.min(chatContent.width * (modelData.role === "user" ? 0.87 : 1) - 26,
-                                    implicitWidth)
-                                text: modelData.text
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                color: Theme.notchText
-                                font.family: Config.fontFamily
-                                font.pixelSize: Math.round(15 * Config.uiScale)
-                                font.weight: 600
-                                lineHeight: 1.25
-                            }
+                    Rectangle {
+                        visible: modelData.role === "user"
+                        anchors { top: parent.top; right: parent.right }
+                        width: Math.min(parent.width * 0.87, messageText.implicitWidth + 26)
+                        height: parent.height
+                        radius: 17
+                        bottomRightRadius: 0
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.10) }
+                            GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.02) }
                         }
                     }
-
                     Text {
-                        visible: notch.chatBusy || notch.chatReply.length > 0 || notch.chatError.length > 0
-                        width: chatContent.width
-                        text: notch.chatReply
-                            ? notch.chatReply + (notch.chatError ? "\n\n" + notch.chatError : "")
-                            : (notch.chatError || "· · ·")
-                        textFormat: Text.PlainText
+                        id: messageText
+                        anchors {
+                            top: parent.top
+                            topMargin: modelData.role === "user" ? 10 : 0
+                            right: modelData.role === "user" ? parent.right : undefined
+                            left: modelData.role === "user" ? undefined : parent.left
+                            rightMargin: modelData.role === "user" ? 13 : 0
+                        }
+                        width: modelData.role === "assistant" ? parent.width - 26
+                            : Math.min(parent.width * 0.87 - 26, implicitWidth)
+                        text: modelData.role === "assistant"
+                            ? notch.answerHtml(modelData.text, modelData.tools || [])
+                            : modelData.text
+                        textFormat: modelData.role === "assistant" ? Text.RichText : Text.PlainText
                         wrapMode: Text.Wrap
-                        color: notch.chatError ? Theme.danger : Theme.notchText
+                        color: Theme.notchText
                         font.family: Config.fontFamily
                         font.pixelSize: Math.round(15 * Config.uiScale)
                         font.weight: 600
                         lineHeight: 1.25
-                        opacity: notch.chatBusy && !notch.chatReply ? 0.7 : 1
+                    }
+                }
+
+                footer: Item {
+                    width: chatScroll.width
+                    height: pendingContent.implicitHeight + (pendingContent.implicitHeight ? 18 : 12)
+                    Column {
+                        id: pendingContent
+                        y: 18
+                        width: parent.width
+                        spacing: 18
+
+                        Text {
+                            visible: notch.chatToolNotes.length > 0
+                                || notch.chatReply.length > 0 || notch.chatError.length > 0
+                            width: parent.width
+                            text: notch.answerHtml(notch.chatReply
+                                + (notch.chatError ? "\n\n" + notch.chatError : ""),
+                                notch.chatToolNotes)
+                            textFormat: Text.RichText
+                            wrapMode: Text.Wrap
+                            color: notch.chatError ? Theme.danger : Theme.notchText
+                            font.family: Config.fontFamily
+                            font.pixelSize: Math.round(15 * Config.uiScale)
+                            font.weight: 600
+                            lineHeight: 1.25
+                        }
+                        Row {
+                            id: thinkingRow
+                            visible: notch.chatBusy && !notch.chatReply && !notch.chatError
+                            property real shimmerPosition: -2
+                            Repeater {
+                                model: "Thinking...".length
+                                Text {
+                                    required property int index
+                                    text: "Thinking..."[index]
+                                    color: Theme.notchText
+                                    opacity: Math.max(0.4, 1 - Math.abs(thinkingRow.shimmerPosition - index) * 0.45)
+                                    font.family: Config.fontFamily
+                                    font.pixelSize: Math.round(14 * Config.uiScale)
+                                    font.weight: 600
+                                }
+                            }
+                            NumberAnimation on shimmerPosition {
+                                from: -2
+                                to: 13
+                                duration: 1600
+                                loops: Animation.Infinite
+                                running: thinkingRow.visible
+                            }
+                        }
+                    }
+                }
+            }
+
+            Item {
+                id: attachmentStrip
+                anchors {
+                    bottom: chatComposer.top
+                    bottomMargin: 8
+                    left: parent.left
+                    right: parent.right
+                    leftMargin: 16
+                    rightMargin: 16
+                }
+                height: notch.chatAttachments.length ? 48 : 0
+                visible: notch.chatAttachments.length > 0
+                clip: true
+
+                Row {
+                    anchors.fill: parent
+                    spacing: 6
+                    Repeater {
+                        model: notch.chatAttachments
+                        delegate: Rectangle {
+                            required property var modelData
+                            required property int index
+                            width: 128
+                            height: 46
+                            radius: 10
+                            color: Theme.barHover
+
+                            Image {
+                                id: attachmentImage
+                                x: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 38
+                                height: 38
+                                source: modelData.isImage ? "file://" + modelData.path : ""
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                visible: status === Image.Ready
+                            }
+                            Text {
+                                x: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: !attachmentImage.visible
+                                text: "File"
+                                color: Theme.textMuted
+                                font.family: Config.fontFamily
+                                font.pixelSize: 11
+                            }
+                            Text {
+                                x: 47
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 54
+                                text: modelData.name
+                                color: Theme.notchText
+                                elide: Text.ElideMiddle
+                                font.family: Config.fontFamily
+                                font.pixelSize: 11
+                            }
+                            Rectangle {
+                                anchors { right: parent.right; top: parent.top; rightMargin: 4; topMargin: 4 }
+                                width: 18
+                                height: 18
+                                radius: 9
+                                color: Theme.panelSurface
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "×"
+                                    color: Theme.notchText
+                                    font.pixelSize: 16
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: notch.chatAttachments = notch.chatAttachments.filter(
+                                        (file, position) => position !== index)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             Rectangle {
                 id: chatComposer
-                readonly property bool hasDraft: !!chatInput.text.trim()
-                property real sendInset: hasDraft ? 44 : 0
+                readonly property bool hasDraft: !!chatInput.text.trim() || notch.chatAttachments.length > 0
+                property real sendInset: hasDraft || notch.chatBusy ? 44 : 0
                 Behavior on sendInset {
                     enabled: notch.chatMode
                     NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
@@ -1305,11 +1513,11 @@ PanelWindow {
                     id: chatInputScroll
                     anchors {
                         left: parent.left
-                        right: parent.right
+                        right: screenshotButton.left
                         top: parent.top
                         bottom: parent.bottom
                         leftMargin: 15
-                        rightMargin: 15
+                        rightMargin: 6
                         topMargin: 9
                         bottomMargin: 7
                     }
@@ -1337,13 +1545,16 @@ PanelWindow {
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                                     && !(event.modifiers & Qt.ShiftModifier)) {
                                 const question = chatInput.text;
-                                if (!notch.chatBusy && question.trim()) {
+                                if (!notch.chatBusy && (question.trim() || notch.chatAttachments.length)) {
                                     chatInput.clear();
                                     notch.submitChat(question);
                                 }
                                 event.accepted = true;
                             } else if (event.key === Qt.Key_Escape) {
-                                notch.toggleMenu();
+                                if (notch.chatBusy)
+                                    notch.cancelChat();
+                                else
+                                    notch.toggleMenu();
                                 event.accepted = true;
                             }
                         }
@@ -1354,6 +1565,33 @@ PanelWindow {
                             color: Theme.notchText
                             visible: !chatInput.text
                             font: chatInput.font
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: screenshotButton
+                    anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                    width: 28
+                    height: 28
+                    radius: 14
+                    color: screenshotMouse.containsMouse ? Theme.barHover : "transparent"
+                    opacity: notch.chatCapturing ? 0.5 : 1
+                    Image {
+                        anchors.centerIn: parent
+                        width: 18
+                        height: 18
+                        source: Icon.getPath("pi-screenshot")
+                    }
+                    MouseArea {
+                        id: screenshotMouse
+                        anchors.fill: parent
+                        enabled: !notch.chatCapturing
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            notch.chatCapturing = true;
+                            captureProcess.running = true;
                         }
                     }
                 }
@@ -1370,8 +1608,8 @@ PanelWindow {
                 height: 36
                 radius: 18
                 color: Theme.notchText
-                opacity: chatComposer.hasDraft ? (notch.chatBusy ? 0.5 : 1) : 0
-                scale: chatComposer.hasDraft ? 1 : 0.7
+                opacity: chatComposer.hasDraft || notch.chatBusy ? 1 : 0
+                scale: chatComposer.hasDraft || notch.chatBusy ? 1 : 0.7
                 visible: opacity > 0
                 Behavior on opacity {
                     NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
@@ -1385,27 +1623,62 @@ PanelWindow {
                     width: 16
                     height: 16
                     source: Icon.getPath("pi-send")
-                    visible: status === Image.Ready
+                    visible: !notch.chatBusy && status === Image.Ready
                 }
                 Text {
                     anchors.centerIn: parent
-                    visible: sendIcon.status !== Image.Ready
+                    visible: !notch.chatBusy && sendIcon.status !== Image.Ready
                     text: "↑"
                     color: Theme.panelSurface
                     font.family: Config.fontFamily
                     font.pixelSize: 19
                     font.weight: 600
                 }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 10
+                    height: 10
+                    radius: 2
+                    color: Theme.panelSurface
+                    visible: notch.chatBusy
+                }
                 MouseArea {
                     anchors.fill: parent
-                    enabled: chatComposer.hasDraft && !notch.chatBusy
+                    enabled: notch.chatBusy || chatComposer.hasDraft
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        const question = chatInput.text;
-                        chatInput.clear();
-                        notch.submitChat(question);
+                        if (notch.chatBusy)
+                            notch.cancelChat();
+                        else {
+                            const question = chatInput.text;
+                            chatInput.clear();
+                            notch.submitChat(question);
+                        }
                     }
+                }
+            }
+
+            DropArea {
+                anchors.fill: parent
+                enabled: notch.chatMode
+                onDropped: function(drop) {
+                    if (!drop.hasUrls)
+                        return;
+                    let accepted = false;
+                    for (let i = 0; i < drop.urls.length; i++) {
+                        const url = String(drop.urls[i]);
+                        if (!url.startsWith("file:///"))
+                            continue;
+                        try {
+                            notch.attachFile(decodeURIComponent(url.slice(7)));
+                            accepted = true;
+                        } catch (error) {
+                            console.warn("Invalid dropped file path:", error);
+                        }
+                    }
+                    if (accepted)
+                        drop.acceptProposedAction();
                 }
             }
         }

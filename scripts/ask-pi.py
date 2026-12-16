@@ -10,12 +10,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 child = None
 
 
-def emit(kind, value=""):
-    print(json.dumps({"type": kind, "value": value}, ensure_ascii=False), flush=True)
+def emit(kind, value="", **fields):
+    print(json.dumps({"type": kind, "value": value, **fields}, ensure_ascii=False), flush=True)
 
 
 def stop_child(_signum, _frame):
@@ -42,7 +43,8 @@ def main():
         "--session-id", sys.argv[1], "--no-extensions", "--no-mcp",
         "--no-skills", "--no-context-files", "--system-prompt",
         "You are Pi, a desktop assistant. Answer in plain text, concisely and directly. "
-        "You can use tools for requests that need them, but do not modify files or run "
+        "You can use tools for requests that need them. When the user gives a local file "
+        "path, read that file with your tools before answering. Do not modify files or run "
         "destructive commands unless the user explicitly asks. Avoid markdown formatting.",
         "--", sys.argv[2],
     ]
@@ -60,6 +62,7 @@ def main():
 
     saw_text = False
     failure = False
+    tools_started = {}
     for line in child.stdout:
         try:
             event = json.loads(line)
@@ -72,6 +75,21 @@ def main():
                 if delta:
                     emit("text", delta)
                     saw_text = True
+        elif event.get("type") == "tool_execution_start":
+            call_id = event.get("toolCallId", "")
+            name = event.get("toolName", "Tool")
+            args = event.get("args") or {}
+            detail = str(args.get("path") or args.get("command") or "").strip()
+            tools_started[call_id] = time.monotonic()
+            emit("tool_start", name, id=call_id, detail=detail[:90])
+        elif event.get("type") == "tool_execution_end":
+            call_id = event.get("toolCallId", "")
+            elapsed = event.get("durationMs")
+            if elapsed is None and call_id in tools_started:
+                elapsed = round((time.monotonic() - tools_started[call_id]) * 1000)
+            tools_started.pop(call_id, None)
+            emit("tool_end", event.get("toolName", "Tool"), id=call_id,
+                 durationMs=elapsed, isError=bool(event.get("isError")))
         elif event.get("type") == "message_end":
             message = event.get("message") or {}
             if message.get("role") == "assistant" and message.get("stopReason") in ("error", "aborted"):
