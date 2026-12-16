@@ -8,7 +8,7 @@ PanelWindow {
     id: bar
 
     // Keep the multipadd client alive for the lifetime of the shell.
-    readonly property var multiPadService: MultiPad
+    readonly property var multiPad: MultiPad
     readonly property int barGap: Config.barGap
     readonly property int exclusiveZonePadding: 6
     // Make the transparent surface fill the existing reserved zone. This lets

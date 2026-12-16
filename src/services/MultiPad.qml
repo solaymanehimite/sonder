@@ -7,7 +7,7 @@ import QtQuick
 import qs.src.services
 
 Singleton {
-    id: multipad
+    id: multiPad
 
     property bool connected: false
     property int sliderIndex: 0
@@ -35,24 +35,24 @@ Singleton {
         if (isNaN(zone) || isNaN(nextValue) || isNaN(nextDelta))
             return;
 
-        multipad.sliderIndex = zone + 1;
-        multipad.value = Math.max(0, Math.min(1, nextValue));
-        multipad.delta = nextDelta;
-        multipad.eventName = String(payload.event || "slider");
-        multipad.focusedApp = String(payload.focused_app || "");
+        multiPad.sliderIndex = zone + 1;
+        multiPad.value = Math.max(0, Math.min(1, nextValue));
+        multiPad.delta = nextDelta;
+        multiPad.eventName = String(payload.event || "slider");
+        multiPad.focusedApp = String(payload.focused_app || "");
 
         // multipadd sends relative, normalized deltas. Apply those to the
         // real system controls rather than treating its value as absolute.
-        if (multipad.eventName === "volume")
+        if (multiPad.eventName === "volume")
             Audio.adjustRelative(nextDelta);
-        else if (multipad.eventName === "brightness")
+        else if (multiPad.eventName === "brightness")
             Brightness.adjustRelative(nextDelta);
 
-        multipad.sliderChanged(
-            multipad.sliderIndex,
-            multipad.value,
-            multipad.delta,
-            multipad.eventName
+        multiPad.sliderChanged(
+            multiPad.sliderIndex,
+            multiPad.value,
+            multiPad.delta,
+            multiPad.eventName
         );
     }
 
@@ -62,12 +62,12 @@ Singleton {
         running: true
 
         stdout: SplitParser {
-            onRead: data => multipad.consume(data)
+            onRead: data => multiPad.consume(data)
         }
 
-        onStarted: multipad.connected = true
+        onStarted: multiPad.connected = true
         onExited: {
-            multipad.connected = false;
+            multiPad.connected = false;
             reconnect.start();
         }
     }

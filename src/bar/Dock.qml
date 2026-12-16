@@ -19,7 +19,7 @@ PanelWindow {
     readonly property int iconSize: Math.round(19 * Config.uiScale)
     readonly property int horizontalInset: Math.round(8 * Config.uiScale)
     readonly property int verticalInset: Math.round(4 * Config.uiScale)
-    readonly property int spacingSize: Math.round(8 * Config.uiScale)
+    readonly property int spacing: Math.round(8 * Config.uiScale)
     readonly property int maxWidth: Math.max(cellSize + 2 * horizontalInset,
         Math.min(640, (screen ? screen.width : 1920)
             - 2 * Config.barGap - 2 * horizontalInset))
@@ -70,8 +70,8 @@ PanelWindow {
     }
     mask: Region { item: dockSurface }
 
-    function appKey(value) {
-        return String(value || "").toLowerCase().replace(/\.desktop$/, "");
+    function appKey(appId) {
+        return String(appId || "").toLowerCase().replace(/\.desktop$/, "");
     }
 
     function refresh() {
@@ -86,8 +86,8 @@ PanelWindow {
         const result = [];
         const seen = new Set();
 
-        function add(id, entry) {
-            const key = appKey(id);
+        function add(appId, entry) {
+            const key = appKey(appId);
             if (!key || seen.has(key))
                 return;
             seen.add(key);
@@ -95,10 +95,10 @@ PanelWindow {
             const focused = matches.find(win => win.is_focused);
             const active = focused || matches[0] || null;
             result.push({
-                key: key,
-                name: entry ? String(entry.name) : String(active?.title || id),
+                appKey: key,
+                name: entry ? String(entry.name) : String(active?.title || appId),
                 icon: entry ? Quickshell.iconPath(entry.icon, true)
-                    : Quickshell.iconPath(id, true),
+                    : Quickshell.iconPath(appId, true),
                 entry: entry,
                 address: active ? active.id : "",
                 running: matches.length > 0,
@@ -123,24 +123,24 @@ PanelWindow {
 
         // Workspaces refreshes often; only rebuild delegates when the visible
         // dock actually changes.
-        const signature = result.map(app => [app.key, app.name, app.icon,
+        const signature = result.map(app => [app.appKey, app.name, app.icon,
             app.address, app.running, app.focused].join("|")).join(";");
         if (signature === appSignature)
             return;
         appSignature = signature;
         apps = result;
 
-        const desired = new Set(result.map(app => app.key));
+        const desired = new Set(result.map(app => app.appKey));
         for (let i = 0; i < dockModel.count; i++) {
             if (!desired.has(dockModel.get(i).appKey))
                 dockModel.setProperty(i, "closing", true);
         }
         for (let i = 0; i < result.length; i++) {
             const app = result[i];
-            let index = modelIndex(app.key);
+            let index = modelIndex(app.appKey);
             if (index < 0) {
                 dockModel.insert(i, {
-                    appKey: app.key,
+                    appKey: app.appKey,
                     label: app.name,
                     iconSource: String(app.icon || ""),
                     address: app.address,
@@ -247,7 +247,7 @@ PanelWindow {
 
             Row {
                 id: dockRow
-                spacing: dock.spacingSize
+                spacing: dock.spacing
                 height: dock.cellSize
 
                 Repeater {
@@ -319,7 +319,7 @@ PanelWindow {
                             Accessible.name: dockItem.label
                             enabled: !dockItem.closing
                             onClicked: {
-                                const app = dock.apps.find(item => item.key === dockItem.appKey);
+                                const app = dock.apps.find(item => item.appKey === dockItem.appKey);
                                 if (app)
                                     dock.activate(app);
                             }

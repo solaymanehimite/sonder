@@ -71,10 +71,10 @@ RowLayout {
                 smooth: true
             }
 
-            Network {
+            NetworkIcon {
                 anchors.verticalCenter: parent.verticalCenter
                 rasterScale: 1.0
-                darkIcon: !Theme.dark
+                iconSuffix: Theme.topBarIconSuffix
             }
         }
 

@@ -23,7 +23,7 @@ Singleton {
         onLoaded: {
             try {
                 const saved = JSON.parse(text());
-                if (Array.isArray(saved) && saved.every(id => typeof id === "string"))
+                if (Array.isArray(saved) && saved.every(appId => typeof appId === "string"))
                     Config.dockFavorites = saved;
             } catch (error) {
                 console.warn("Invalid dock favorites:", error);
@@ -31,20 +31,20 @@ Singleton {
         }
     }
 
-    function isDockFavorite(id) {
-        const key = String(id || "").toLowerCase().replace(/\.desktop$/, "");
+    function isDockFavorite(appId) {
+        const key = String(appId || "").toLowerCase().replace(/\.desktop$/, "");
         return dockFavorites.some(favorite =>
             String(favorite).toLowerCase().replace(/\.desktop$/, "") === key);
     }
 
-    function toggleDockFavorite(id) {
-        if (!id)
+    function toggleDockFavorite(appId) {
+        if (!appId)
             return;
-        const favorites = isDockFavorite(id)
+        const favorites = isDockFavorite(appId)
             ? dockFavorites.filter(favorite =>
                 String(favorite).toLowerCase().replace(/\.desktop$/, "")
-                    !== String(id).toLowerCase().replace(/\.desktop$/, ""))
-            : [...dockFavorites, id];
+                    !== String(appId).toLowerCase().replace(/\.desktop$/, ""))
+            : [...dockFavorites, appId];
         dockFavorites = favorites;
         dockFavoritesFile.setText(JSON.stringify(favorites) + "\n");
     }
@@ -52,8 +52,6 @@ Singleton {
     // Shared layout, shape, and motion tokens.
     readonly property int barGap: 10
     readonly property int barHeight: Math.round(27 * uiScale)
-    readonly property int menuRadius: 44
-    readonly property int tileRadius: 18
     readonly property int space0: 0
     readonly property int space1: 1
     readonly property int space2: 2
@@ -70,5 +68,4 @@ Singleton {
     readonly property int space24: 24
     readonly property int space28: 28
     readonly property int standardAnimation: 180
-    readonly property int menuAnimation: 220
 }

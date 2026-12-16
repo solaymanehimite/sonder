@@ -4,7 +4,7 @@ import Quickshell.Networking
 import QtQuick
 
 Singleton {
-    id: networkService
+    id: networkStatus
 
     // Automatically tracks system device lists reactively
     readonly property var devices: Networking.devices.values
