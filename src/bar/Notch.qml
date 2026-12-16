@@ -95,7 +95,6 @@ PanelWindow {
     property string chatReply: ""
     property string chatError: ""
     property var chatMessages: []
-    readonly property color chatGray: "#454548"
     property string chatSession: ""
     property int chatOffsetX: 0
     property int chatOffsetY: 0
@@ -1234,7 +1233,10 @@ PanelWindow {
                                 height: parent.height
                                 radius: 17
                                 bottomRightRadius: 0
-                                color: notch.chatGray
+                                gradient: Gradient {
+                                    GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.10) }
+                                    GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.02) }
+                                }
                             }
                             Text {
                                 id: messageText
@@ -1294,8 +1296,10 @@ PanelWindow {
                 width: parent.width - anchors.leftMargin - 16 - sendInset
                 height: Math.max(40, Math.min(96, chatInput.contentHeight + 16))
                 radius: Math.max(0, surface.radius - 10)
-                color: Qt.rgba(notch.chatGray.r, notch.chatGray.g,
-                    notch.chatGray.b, 0.55)
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.10) }
+                    GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.02) }
+                }
 
                 Flickable {
                     id: chatInputScroll
