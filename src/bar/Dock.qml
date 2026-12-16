@@ -11,22 +11,23 @@ PanelWindow {
     id: dock
 
     required property var hostWindow
+    property bool wallpaperActive: false
 
-    readonly property int cellSize: Math.round(40 * Config.uiScale)
-    readonly property int iconSize: Math.round(27 * Config.uiScale)
-    readonly property int inset: Math.round(6 * Config.uiScale)
-    readonly property int spacingSize: Math.round(4 * Config.uiScale)
-    readonly property int maxWidth: Math.max(cellSize + 2 * inset,
-        Math.min(640, (screen ? screen.width : 1920) - 2 * Config.barGap - 16))
+    // Match the notch's compact idle capsule so the dock sits naturally in
+    // the bar instead of reading as a separate bottom panel.
+    readonly property int cellSize: Math.round(27 * Config.uiScale)
+    readonly property int iconSize: Math.round(19 * Config.uiScale)
+    readonly property int horizontalInset: Math.round(8 * Config.uiScale)
+    readonly property int verticalInset: Math.round(4 * Config.uiScale)
+    readonly property int spacingSize: Math.round(8 * Config.uiScale)
+    readonly property int maxWidth: Math.max(cellSize + 2 * horizontalInset,
+        Math.min(640, (screen ? screen.width : 1920)
+            - 2 * Config.barGap - 2 * horizontalInset))
     readonly property var desktopApps: DesktopEntries.applications.values || []
     property var apps: []
     property string appSignature: ""
 
     ListModel { id: dockModel }
-
-    Process {
-        id: trashProcess
-    }
 
     function modelIndex(key) {
         for (let i = 0; i < dockModel.count; i++) {
@@ -45,14 +46,21 @@ PanelWindow {
     screen: hostWindow.screen
     visible: dockModel.count > 0
     color: "transparent"
-    anchors.bottom: true
-    margins.bottom: Config.barGap
+    anchors {
+        top: true
+        left: true
+    }
+    margins {
+        top: Config.barGap + Math.round((hostWindow.implicitHeight
+            - implicitHeight) / 2)
+        left: Config.barGap
+    }
     // Never resize the Wayland window per animation frame. Only the dock
     // material and its input/blur regions follow the changing content width.
     implicitWidth: maxWidth
-    implicitHeight: cellSize + 2 * inset
+    implicitHeight: cellSize + 2 * verticalInset
 
-    WlrLayershell.layer: WlrLayer.Top
+    WlrLayershell.layer: wallpaperActive ? WlrLayer.Overlay : WlrLayer.Top
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "quickshell-dock"
@@ -168,22 +176,6 @@ PanelWindow {
         }
     }
 
-    function trashDroppedUrls(urls) {
-        const paths = [];
-        for (let i = 0; i < urls.length; i++) {
-            const url = String(urls[i]);
-            if (!url.startsWith("file://"))
-                continue;
-            const path = decodeURIComponent(url.replace(/^file:\/\//, ""));
-            if (path && paths.indexOf(path) === -1)
-                paths.push(path);
-        }
-        if (paths.length === 0)
-            return;
-        trashProcess.command = ["gio", "trash"].concat(paths);
-        trashProcess.running = true;
-    }
-
     onDesktopAppsChanged: refresh()
     Component.onCompleted: refresh()
     Connections {
@@ -197,113 +189,56 @@ PanelWindow {
 
     Rectangle {
         id: dockSurface
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(dock.maxWidth, dockRow.implicitWidth + 2 * dock.inset
-            + dock.cellSize + dock.spacingSize)
+        anchors.left: parent.left
+        width: Math.min(dock.maxWidth,
+            dockRow.implicitWidth + 2 * dock.horizontalInset)
         height: parent.height
         radius: Math.round(17 * Config.uiScale)
         color: "transparent"
-        clip: true
-
-        // Draw only the rounded upper rim and sides. The stroke fades as it
-        // descends, leaving the lower edge visually open.
-        Canvas {
-            id: dockOutline
-            anchors.fill: parent
-            contextType: Canvas.Context2D
-            antialiasing: true
-
-            function redraw() { requestPaint(); }
-            onWidthChanged: redraw()
-            onHeightChanged: redraw()
-            Component.onCompleted: redraw()
-
-            onPaint: {
-                const ctx = getContext("2d");
-                const inset = 0.5;
-                const radius = Math.min(dockSurface.radius, width / 2, height / 2);
-                const bottom = height - 4;
-                const fade = ctx.createLinearGradient(0, 0, 0, height);
-                fade.addColorStop(0.0, "#28ffffff");
-                fade.addColorStop(0.18, "#16ffffff");
-                fade.addColorStop(0.62, "#05ffffff");
-                fade.addColorStop(1.0, "transparent");
-
-                ctx.clearRect(0, 0, width, height);
-                // Keep the upper rim as one continuous path so the rounded
-                // corners are not painted twice and made brighter.
-                ctx.beginPath();
-                ctx.moveTo(inset, bottom);
-                ctx.lineTo(inset, radius);
-                ctx.quadraticCurveTo(inset, inset, radius, inset);
-                ctx.lineTo(width - radius, inset);
-                ctx.quadraticCurveTo(width - inset, inset,
-                    width - inset, radius);
-                ctx.lineTo(width - inset, bottom);
-                ctx.strokeStyle = fade;
-                ctx.lineWidth = 1;
-                ctx.lineCap = "round";
-                ctx.lineJoin = "round";
-                ctx.stroke();
-
-                // A separate lower rim keeps the bottom edge softly framed.
-                // Its side sections fade upward so they do not compete with
-                // the brighter upper outline.
-                const lowerTop = Math.max(height * 0.58, radius);
-                const lowerFade = ctx.createLinearGradient(0, 0, 0, height);
-                lowerFade.addColorStop(0.0, "transparent");
-                lowerFade.addColorStop(0.58, "#01ffffff");
-                lowerFade.addColorStop(0.86, "#04ffffff");
-                lowerFade.addColorStop(1.0, "#0bffffff");
-
-                ctx.beginPath();
-                ctx.moveTo(inset, lowerTop);
-                ctx.lineTo(inset, height - radius);
-                ctx.quadraticCurveTo(inset, height - inset,
-                    radius, height - inset);
-                ctx.lineTo(width - radius, height - inset);
-                ctx.quadraticCurveTo(width - inset, height - inset,
-                    width - inset, height - radius);
-                ctx.lineTo(width - inset, lowerTop);
-                ctx.strokeStyle = lowerFade;
-                ctx.stroke();
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: {
+                    const c = Qt.lighter(Theme.notchGradientTop, 1.08);
+                    return Qt.rgba(c.r, c.g, c.b, 0.78);
+                }
+            }
+            GradientStop {
+                position: 1.0
+                color: {
+                    const c = Theme.notchGradientBottom;
+                    return Qt.rgba(c.r, c.g, c.b, 0.42);
+                }
             }
         }
+        clip: true
 
-        DropArea {
-            id: trashDrop
-            x: dock.inset + dockRow.implicitWidth + dock.spacingSize
-            anchors.verticalCenter: parent.verticalCenter
-            width: dock.cellSize
-            height: dock.cellSize
-            z: 3
-
-            onDropped: function(drop) {
-                dock.trashDroppedUrls(drop.urls || []);
-                if (drop.acceptProposedAction)
-                    drop.acceptProposedAction();
-            }
-            Rectangle {
-                anchors.fill: parent
-                radius: Math.round(height / 3)
-                color: "transparent"
-
-                Image {
-                    anchors.centerIn: parent
-                    width: dock.iconSize
-                    height: width
-                    source: Icon.getPath("trash")
-                    sourceSize: Qt.size(64, 64)
-                    fillMode: Image.PreserveAspectFit
-                    smooth: true
+        // A darker lower lip keeps the dock visually integrated with the top bar.
+        Rectangle {
+            anchors.fill: parent
+            radius: dockSurface.radius
+            color: "transparent"
+            border.width: 0
+            gradient: Gradient {
+                GradientStop { position: 0; color: "transparent" }
+                GradientStop {
+                    position: Math.min(0.25, 9 / dockSurface.height)
+                    color: "transparent"
                 }
+                GradientStop {
+                    position: Math.max(0.75, 1 - 9 / dockSurface.height)
+                    color: "transparent"
+                }
+                GradientStop { position: 1; color: "#20000000" }
             }
         }
 
         Flickable {
             anchors.fill: parent
-            anchors.margins: dock.inset
-            anchors.rightMargin: dock.cellSize + dock.spacingSize
+            anchors.leftMargin: dock.horizontalInset
+            anchors.rightMargin: dock.horizontalInset
+            anchors.topMargin: dock.verticalInset
+            anchors.bottomMargin: dock.verticalInset
             clip: true
             contentWidth: dockRow.implicitWidth
             contentHeight: dock.cellSize

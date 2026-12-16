@@ -1,4 +1,5 @@
 import Quickshell
+import Quickshell.Wayland
 import QtQuick
 import qs.src.bar
 import qs.src.services
@@ -27,16 +28,26 @@ PanelWindow {
         right: bar.barGap
     }
     exclusiveZone: reservedHeight
+    // During wallpaper browsing the bar stays above the wallpaper while
+    // windows remain covered. Restore its usual layer afterward.
+    WlrLayershell.layer: wallpaperSurface.active ? WlrLayer.Overlay : WlrLayer.Top
 
     implicitHeight: Config.barHeight + exclusiveZonePadding * 2
     color: "transparent"
 
     Notch {
         id: notch
+        onWallpaperSwitcherRequested: wallpaperSurface.open()
+    }
+
+    WallpaperSurface {
+        id: wallpaperSurface
+        targetScreen: bar.screen
     }
 
     Dock {
         hostWindow: bar
+        wallpaperActive: wallpaperSurface.active
     }
 
     RightIndicators {

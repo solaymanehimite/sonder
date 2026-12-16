@@ -90,7 +90,7 @@ PanelWindow {
     property int actionsMenuHeight: 0
     readonly property bool appActionsMode: launcherMode === "appActions"
     property int selectedIndex: 0
-    property int wallpaperIndex: 0
+    signal wallpaperSwitcherRequested()
     property bool modeTransitioning: false
     property var wifiNetworks: []
     property string pendingWifiSsid: ""
@@ -104,8 +104,7 @@ PanelWindow {
     }
     readonly property bool wifiMode: launcherMode === "wifi"
     property bool wifiPasswordMode: false
-    readonly property int menuWidth: Math.round(
-        (launcherMode === "wallpapers" ? 640 : 320) * Config.uiScale)
+    readonly property int menuWidth: Math.round(320 * Config.uiScale)
     readonly property bool actionSearch: notch.searchQuery.startsWith(">")
     readonly property bool calculatorActive: !appActionsMode && Calculator.active
         && Calculator.query === notch.searchQuery.trim()
@@ -145,7 +144,7 @@ PanelWindow {
         if (query.startsWith(">")) {
             const actionQuery = query.slice(1).trim();
             const actions = [{
-                name: "Wallpapers",
+                name: "Switch wallpapers",
                 isWallpaperAction: true
             }, {
                 name: "Wi-Fi",
@@ -177,20 +176,11 @@ PanelWindow {
     readonly property int floatingTopPadding: bar.barGap
     readonly property int centeredTopPadding: floatingTopPadding
         + (bar.reservedHeight - osdHeight) / 2
-    readonly property int osdCornerRadius: 999
-    readonly property int menuCornerRadius: launcherMode === "wallpapers"
-        ? 34 : 24
-    property real animatedMenuRadius: menuCornerRadius
-    Behavior on animatedMenuRadius {
-        NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
-    }
-    // Launcher rows and insets have fixed pixel heights. Scaling the entire
-    // menu after calculating them accumulated spare space as result counts
-    // grew; only the wallpaper panel uses the global UI scale here.
-    readonly property int menuHeight: launcherMode === "wallpapers"
-        ? Math.round(250 * Config.uiScale)
-        : appActionsMode ? actionsMenuHeight
-        : Math.max(launcherMode === "apps" ? 140 : 104, Math.min(392,
+    // Keep the notch's corner radius unchanged while it expands.
+    readonly property int notchCornerRadius: Math.round(osdHeight / 2)
+    readonly property int menuCornerRadius: 24
+    readonly property int menuHeight: appActionsMode ? actionsMenuHeight
+        : Math.max(104, Math.min(392,
             68 + Math.max(1, launcherEntries.length) * 36))
     property string osdMode: ""
     property bool displaying: false
@@ -271,7 +261,6 @@ PanelWindow {
     readonly property bool osdActive: osdMode !== ""
     property bool ready: false
     property bool suppressExternalOsd: false
-    Component.onCompleted: refreshWallpapers()
 
     function toggleMenu() {
         if (notch.menuOpen || notch.menuOpening) {
@@ -338,31 +327,9 @@ PanelWindow {
         onTriggered: toggleListener.running = true
     }
 
-    property var wallpapers: []
-
-    function refreshWallpapers() {
-        wallpaperScan.running = true;
-    }
-
     function openWallpaperMode() {
-        if (wallpapers.length === 0)
-            refreshWallpapers();
-        modeTransitioning = true;
-        launcherMode = "wallpapers";
-        wallpaperIndex = Math.max(0, Math.min(wallpaperIndex, wallpapers.length - 1));
-        modeAnimationTimer.restart();
-        Qt.callLater(function() {
-            wallpaperPanel.forceActiveFocus();
-            wallpaperView.currentIndex = notch.wallpaperIndex;
-        });
-    }
-
-    function closeWallpaperMode() {
-        modeTransitioning = true;
-        launcherMode = "apps";
-        searchQuery = "";
-        modeAnimationTimer.restart();
-        Qt.callLater(function() { searchInput.forceActiveFocus(); });
+        toggleMenu();
+        wallpaperSwitcherRequested();
     }
 
     function openWifiMode() {
@@ -444,21 +411,6 @@ PanelWindow {
         selectedIndex = 0;
     }
 
-    function wallpaperAt(offset) {
-        if (wallpapers.length === 0)
-            return "";
-        return wallpapers[(wallpaperIndex + offset + wallpapers.length) % wallpapers.length];
-    }
-
-    function applyWallpaper() {
-        if (wallpaperIndex < 0 || wallpaperIndex >= wallpapers.length)
-            return;
-        wallpaperApply.exec([
-            Quickshell.shellDir + "/scripts/apply-wallpaper.sh",
-            wallpapers[wallpaperIndex]
-        ]);
-    }
-
     Process {
         id: wifiScan
         command: ["nmcli", "-t", "--escape", "no",
@@ -517,26 +469,6 @@ PanelWindow {
                 wifiError = "Could not connect to " + pendingWifiSsid;
             }
         }
-    }
-
-    Process {
-        id: wallpaperScan
-        command: ["find", Config.wallpaperDirectory, "-type", "f"]
-        stdout: StdioCollector {
-            id: wallpaperOutput
-            onStreamFinished: {
-                const values = wallpaperOutput.text.trim().split("\n").filter(path =>
-                    /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(path));
-                values.sort();
-                notch.wallpapers = values;
-                notch.wallpaperIndex = Math.max(0,
-                    Math.min(notch.wallpaperIndex, values.length - 1));
-            }
-        }
-    }
-
-    Process {
-        id: wallpaperApply
     }
 
     Timer {
@@ -656,9 +588,7 @@ PanelWindow {
         height: notch.menuOpen || notch.menuOpening
             ? notch.menuHeight
             : (notch.osdState ? notch.osdHeight : notch.idleHeight)
-        radius: notch.menuOpen || notch.menuClosing
-            ? Math.min(height / 2, notch.animatedMenuRadius)
-            : Math.min(height / 2, notch.osdCornerRadius)
+        radius: notch.notchCornerRadius
         color: "transparent"
         border.width: 0
         gradient: Gradient {
@@ -666,14 +596,14 @@ PanelWindow {
                 position: 0.0
                 color: {
                     const c = Qt.lighter(Theme.notchGradientTop, 1.08);
-                    return Qt.rgba(c.r, c.g, c.b, 0.78);
+                    return Qt.rgba(c.r, c.g, c.b, 0.88);
                 }
             }
             GradientStop {
                 position: 1.0
                 color: {
                     const c = Theme.notchGradientBottom;
-                    return Qt.rgba(c.r, c.g, c.b, 0.78);
+                    return Qt.rgba(c.r, c.g, c.b, 0.58);
                 }
             }
         }
@@ -681,16 +611,15 @@ PanelWindow {
         clip: true
         opacity: 1
 
-        // A shallow highlight and a darker lower lip give the blurred tint
-        // some depth without sampling the screen or affecting menu content.
+        // A darker lower lip gives the blurred tint some depth without
+        // sampling the screen or affecting menu content.
         Rectangle {
             anchors.fill: parent
             radius: surface.radius
             color: "transparent"
-            border.width: 1
-            border.color: "#10ffffff"
+            border.width: 0
             gradient: Gradient {
-                GradientStop { position: 0; color: "#0cffffff" }
+                GradientStop { position: 0; color: "transparent" }
                 GradientStop {
                     position: Math.min(0.25, 9 / surface.height)
                     color: "transparent"
@@ -1224,158 +1153,6 @@ PanelWindow {
                 anchors.topMargin: 8
                 text: notch.wifiError || "Press Enter to connect"
                 color: notch.wifiError ? Theme.danger : Theme.textQuiet
-                font.family: Config.fontFamily
-                font.pixelSize: Math.round(12 * Config.uiScale)
-            }
-        }
-
-        Item {
-            id: wallpaperPanel
-            // Avoid recalculating the PathView layout on every morph frame.
-            width: Math.round(640 * Config.uiScale) - 24
-            height: Math.round(250 * Config.uiScale) - 24
-            anchors.centerIn: parent
-            readonly property bool active: notch.menuOpen && notch.launcherMode === "wallpapers"
-            visible: active || opacity > 0
-            enabled: active
-            focus: active
-            opacity: active ? 1 : 0
-            scale: active ? 1 : 0.7
-            Behavior on opacity {
-                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
-            }
-            Behavior on scale {
-                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
-            }
-
-            function move(delta) {
-                if (notch.wallpapers.length === 0)
-                    return;
-                if (delta < 0)
-                    wallpaperView.decrementCurrentIndex();
-                else if (delta > 0)
-                    wallpaperView.incrementCurrentIndex();
-            }
-
-            Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Left) {
-                    move(-1);
-                    event.accepted = true;
-                } else if (event.key === Qt.Key_Right) {
-                    move(1);
-                    event.accepted = true;
-                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    notch.applyWallpaper();
-                    event.accepted = true;
-                } else if (event.key === Qt.Key_Escape) {
-                    notch.closeWallpaperMode();
-                    event.accepted = true;
-                }
-            }
-
-            Text {
-                anchors.top: parent.top
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "Wallpapers"
-                color: Theme.textMuted
-                font.family: Config.fontFamily
-                font.pixelSize: Math.round(13 * Config.uiScale)
-                font.weight: 600
-            }
-
-            PathView {
-                id: wallpaperView
-                anchors.fill: parent
-                model: notch.wallpapers
-                pathItemCount: Math.min(5, count)
-                cacheItemCount: 6
-                snapMode: PathView.SnapToItem
-                preferredHighlightBegin: 0.5
-                preferredHighlightEnd: 0.5
-                highlightRangeMode: PathView.StrictlyEnforceRange
-                currentIndex: notch.wallpaperIndex
-
-                onCurrentIndexChanged: {
-                    if (currentIndex >= 0)
-                        notch.wallpaperIndex = currentIndex;
-                }
-
-                path: Path {
-                    startX: -220
-                    startY: wallpaperView.height / 2
-                    PathLine {
-                        x: wallpaperView.width / 2
-                        relativeY: 0
-                    }
-                    PathLine {
-                        x: wallpaperView.width + 220
-                        relativeY: 0
-                    }
-                }
-
-                delegate: Item {
-                    required property string modelData
-                    required property int index
-                    width: 220
-                    height: 155
-                    z: PathView.isCurrentItem ? 1 : 0
-                    scale: PathView.isCurrentItem ? 1.25 : 0.86
-                    opacity: PathView.onPath ? (PathView.isCurrentItem ? 1 : 0.45) : 0
-                    Behavior on scale {
-                        SpringAnimation {
-                            spring: 9
-                            damping: 0.62
-                            mass: 1.6
-                            epsilon: 0.01
-                        }
-                    }
-                    Behavior on opacity {
-                        SpringAnimation {
-                            spring: 11
-                            damping: 0.75
-                            mass: 1.6
-                            epsilon: 0.01
-                        }
-                    }
-
-                    Rectangle {
-                        width: 180
-                        height: 130
-                        anchors.centerIn: parent
-                        radius: 12
-                        color: Theme.panelSurfaceRaised
-                        clip: true
-
-                        Image {
-                            anchors.fill: parent
-                            source: "file://" + modelData
-                            fillMode: Image.PreserveAspectCrop
-                            sourceSize.width: 380
-                            sourceSize.height: 280
-                            asynchronous: true
-                            cache: true
-                            smooth: !wallpaperView.moving
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                wallpaperView.currentIndex = index;
-                                if (PathView.isCurrentItem)
-                                    notch.applyWallpaper();
-                            }
-                        }
-                    }
-                }
-            }
-
-            Text {
-                anchors.bottom: parent.bottom
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: notch.wallpapers.length > 0
-                    ? (notch.wallpaperIndex + 1) + " / " + notch.wallpapers.length
-                    : "No wallpapers found"
-                color: Theme.textMuted
                 font.family: Config.fontFamily
                 font.pixelSize: Math.round(12 * Config.uiScale)
             }
