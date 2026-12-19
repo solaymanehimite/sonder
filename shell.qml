@@ -51,6 +51,5 @@ PanelWindow {
     }
 
     RightIndicators {
-        barWindow: bar
     }
 }

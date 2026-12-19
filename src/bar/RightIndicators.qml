@@ -9,7 +9,6 @@ import qs.src.services
 RowLayout {
     id: indicators
 
-    required property var barWindow
 
     anchors.right: parent.right
     anchors.rightMargin: 16
@@ -30,11 +29,6 @@ RowLayout {
     readonly property var bluetoothAdapter: Bluetooth.defaultAdapter
     readonly property string bluetoothIconName: bluetoothAdapter && bluetoothAdapter.enabled
         ? "bluetooth/on" : "bluetooth/off"
-
-    // LocalSend remains independent because it owns its own transfer menu.
-    LocalSendIndicator {
-        hostWindow: indicators.barWindow
-    }
 
     Item {
         id: controlGroup

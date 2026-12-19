@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select a screen region with slurp, capture it with grim, and print its path."""
+"""Capture the full screen and print the screenshot path."""
 
 import json
 import os
@@ -35,22 +35,19 @@ def run(command, timeout):
 
 def main():
     try:
-        selection_code, geometry, _ = run(["slurp"], timeout=120)
-        if selection_code != 0 or not geometry.strip():
-            return 0  # Escape cancels without changing the draft.
         directory = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "quickshell/notch-pi-attachments"
         directory.mkdir(parents=True, exist_ok=True)
         destination = directory / f"screenshot-{uuid.uuid4().hex[:12]}.png"
         capture_code, _, _ = run(
-            ["grim", "-g", geometry.strip(), str(destination)], timeout=30)
+            ["grim", str(destination)], timeout=30)
         if capture_code != 0:
             destination.unlink(missing_ok=True)
-            print(json.dumps({"error": "Couldn't capture the screenshot."}), flush=True)
+            print(json.dumps({"error": "Couldn't capture the full screen."}), flush=True)
             return 1
         print(json.dumps({"path": str(destination)}), flush=True)
         return 0
     except (OSError, subprocess.TimeoutExpired):
-        print(json.dumps({"error": "Screenshot selection failed."}), flush=True)
+        print(json.dumps({"error": "Couldn't capture the full screen."}), flush=True)
         return 1
 
 

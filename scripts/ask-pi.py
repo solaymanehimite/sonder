@@ -27,7 +27,7 @@ def stop_child(_signum, _frame):
 
 def main():
     global child
-    if len(sys.argv) != 3 or not re.fullmatch(r"notch-[0-9]+-[0-9]+", sys.argv[1]):
+    if len(sys.argv) != 6 or not re.fullmatch(r"notch-[0-9]+-[0-9]+", sys.argv[1]):
         emit("error", "Pi couldn't start. Try again.")
         return 1
 
@@ -48,6 +48,19 @@ def main():
         "destructive commands unless the user explicitly asks. Avoid markdown formatting.",
         "--", sys.argv[2],
     ]
+    model, thinking, name = sys.argv[3:6]
+    if model:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,180}", model):
+            emit("error", "Invalid model selection.")
+            return 1
+        command[1:1] = ["--model", model]
+    if thinking:
+        if thinking not in ("off", "minimal", "low", "medium", "high", "xhigh", "max"):
+            emit("error", "Invalid thinking level.")
+            return 1
+        command[1:1] = ["--thinking", thinking]
+    if name:
+        command[1:1] = ["--name", re.sub(r"[\r\n]+", " ", name).strip()[:120]]
     diagnostics = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
     try:
         child = subprocess.Popen(

@@ -64,10 +64,6 @@ PanelWindow {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "quickshell-dock"
-    BackgroundEffect.blurRegion: Region {
-        item: dockSurface
-        radius: Math.round(dockSurface.radius)
-    }
     mask: Region { item: dockSurface }
 
     function appKey(appId) {
@@ -194,44 +190,8 @@ PanelWindow {
             dockRow.implicitWidth + 2 * dock.horizontalInset)
         height: parent.height
         radius: Math.round(17 * Config.uiScale)
-        color: "transparent"
-        gradient: Gradient {
-            GradientStop {
-                position: 0.0
-                color: {
-                    const c = Qt.lighter(Theme.notchGradientTop, 1.08);
-                    return Qt.rgba(c.r, c.g, c.b, 0.78);
-                }
-            }
-            GradientStop {
-                position: 1.0
-                color: {
-                    const c = Theme.notchGradientBottom;
-                    return Qt.rgba(c.r, c.g, c.b, 0.42);
-                }
-            }
-        }
+        color: "#000000"
         clip: true
-
-        // A darker lower lip keeps the dock visually integrated with the top bar.
-        Rectangle {
-            anchors.fill: parent
-            radius: dockSurface.radius
-            color: "transparent"
-            border.width: 0
-            gradient: Gradient {
-                GradientStop { position: 0; color: "transparent" }
-                GradientStop {
-                    position: Math.min(0.25, 9 / dockSurface.height)
-                    color: "transparent"
-                }
-                GradientStop {
-                    position: Math.max(0.75, 1 - 9 / dockSurface.height)
-                    color: "transparent"
-                }
-                GradientStop { position: 1; color: "#20000000" }
-            }
-        }
 
         Flickable {
             anchors.fill: parent

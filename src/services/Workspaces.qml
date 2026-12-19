@@ -13,7 +13,7 @@ Singleton {
 
     function refresh() {
         const workspaceObjects = Hyprland.workspaces.values || [];
-        workspaces = workspaceObjects
+        const nextWorkspaces = workspaceObjects
             .filter(ws => ws.id > 0)
             .map(ws => ({
                 id: ws.id,
@@ -27,7 +27,7 @@ Singleton {
             .sort((a, b) => a.idx - b.idx);
 
         const toplevelObjects = Hyprland.toplevels.values || [];
-        windows = toplevelObjects.map(window => {
+        const nextWindows = toplevelObjects.map(window => {
             const raw = window.lastIpcObject || {};
             const workspace = window.workspace;
             return {
@@ -40,6 +40,14 @@ Singleton {
             };
         }).filter(window => window.workspace_id > 0);
 
+        // This runs 4x/second; skip reassigning arrays (which fans out to the
+        // dock and other listeners) when nothing actually changed.
+        if (JSON.stringify(nextWorkspaces) === JSON.stringify(workspaces)
+                && JSON.stringify(nextWindows) === JSON.stringify(windows))
+            return;
+
+        workspaces = nextWorkspaces;
+        windows = nextWindows;
         const focused = windows.find(window => window.is_focused);
         focusedWindowId = focused ? focused.id : null;
     }
