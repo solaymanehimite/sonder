@@ -164,7 +164,10 @@ PanelWindow {
     signal wallpaperSwitcherRequested()
     readonly property bool wifiMode: launcherMode === WifiExtension.extensionId
     readonly property bool wifiPasswordMode: wifiMode && WifiExtension.passwordMode
-    readonly property bool wifiScanning: wifiMode && WifiExtension.busy
+    readonly property bool extensionBusy: {
+        const modeExtension = ExtensionRegistry.forMode(launcherMode);
+        return !!modeExtension && !!modeExtension.busy;
+    }
     readonly property bool chatsMode: launcherMode === ChatsExtension.extensionId
         && ChatsExtension.view === "chats"
     readonly property bool chatActionsMode: launcherMode === ChatsExtension.extensionId
@@ -179,6 +182,18 @@ PanelWindow {
         return modeExtension ? modeExtension.rowHeight : 36;
     }
     readonly property int menuWidth: Math.round(320 * Config.uiScale)
+    TextMetrics {
+        id: scanningLabelMetrics
+        text: {
+            const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+            return modeExtension ? modeExtension.busyLabel : "Working";
+        }
+        font.family: Config.fontFamily
+        font.pixelSize: Math.round(15 * Config.uiScale)
+        font.weight: 550
+    }
+    readonly property int scanningWidth: Math.round(
+        scanningLabelMetrics.advanceWidth + 18 + Config.space8 + 32)
     readonly property string searchPlaceholder: {
         const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
         if (modeExtension)
@@ -319,7 +334,12 @@ PanelWindow {
                 extension.enter();
                 notch.searchQuery = "";
                 notch.selectedIndex = 0;
-                Qt.callLater(function() { searchInput.forceActiveFocus(); });
+                Qt.callLater(function() {
+                    if (extension.busy)
+                        scanningLayer.forceActiveFocus();
+                    else
+                        searchInput.forceActiveFocus();
+                });
             } else if (result === "wallpaper") {
                 notch.toggleMenu();
                 wallpaperSwitcherRequested();
@@ -371,7 +391,9 @@ PanelWindow {
             notch.osdTransitioning = false;
             notch.menuClosing = true;
             notch.menuOpening = false;
-            WifiExtension.cancel();
+            const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+            if (modeExtension && typeof modeExtension.cancel === "function")
+                modeExtension.cancel();
             notch.menuOpen = false;
             menuAnimationTimer.restart();
             return;
@@ -387,8 +409,9 @@ PanelWindow {
         notch.displaying = false;
         notch.searchQuery = "";
         notch.chatMode = false;
-        WifiExtension.cancel();
-        ChatsExtension.cancel();
+        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+        if (modeExtension && typeof modeExtension.cancel === "function")
+            modeExtension.cancel();
         notch.launcherMode = "apps";
         if (searchInput.text)
             searchInput.text = "";
@@ -1106,7 +1129,7 @@ PanelWindow {
                 epsilon: 0.01
             }
         }
-        width: notch.wifiScanning
+        width: notch.extensionBusy
             ? notch.scanningWidth
             : (notch.menuOpen || notch.menuOpening
                 ? (notch.chatMode ? notch.chatWidth : notch.menuWidth)
@@ -1116,7 +1139,7 @@ PanelWindow {
             enabled: !notch.chatGeometrySettled
             NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
         }
-        height: notch.wifiScanning
+        height: notch.extensionBusy
             ? notch.osdHeight
             : (notch.menuOpen || notch.menuOpening
                 ? notch.menuHeight
@@ -1139,7 +1162,7 @@ PanelWindow {
 
         Column {
             id: launcher
-            readonly property bool active: notch.menuOpen && !notch.wifiScanning
+            readonly property bool active: notch.menuOpen && !notch.extensionBusy
                 && !notch.chatMode
                 && (notch.launcherMode === "apps" || notch.appActionsMode
                     || notch.wifiMode || notch.chatsMode || notch.chatActionsMode
@@ -1149,7 +1172,7 @@ PanelWindow {
             opacity: active ? 1 : 0
             scale: active ? 1 : 0.7
             Behavior on opacity {
-                enabled: !notch.wifiScanning
+                enabled: !notch.extensionBusy
                 SpringAnimation {
                     spring: 11
                     damping: 0.75
@@ -1158,7 +1181,7 @@ PanelWindow {
                 }
             }
             Behavior on scale {
-                enabled: !notch.wifiScanning
+                enabled: !notch.extensionBusy
                 SpringAnimation {
                     spring: 14
                     damping: 0.72
@@ -2268,9 +2291,9 @@ PanelWindow {
             id: scanningLayer
             anchors.fill: parent
             visible: opacity > 0
-            opacity: notch.wifiScanning ? 1 : 0
-            focus: notch.wifiScanning
-            enabled: notch.wifiScanning
+            opacity: notch.extensionBusy ? 1 : 0
+            focus: notch.extensionBusy
+            enabled: notch.extensionBusy
             Behavior on opacity {
                 SpringAnimation {
                     spring: 11
@@ -2320,14 +2343,17 @@ PanelWindow {
                             to: 360
                             duration: 800
                             loops: Animation.Infinite
-                            running: notch.wifiScanning
+                            running: notch.extensionBusy
                         }
                     }
                 }
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "Scanning networks"
+                    text: {
+                        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+                        return modeExtension ? modeExtension.busyLabel : "Working";
+                    }
                     color: Theme.notchText
                     font.family: Config.fontFamily
                     font.pixelSize: Math.round(15 * Config.uiScale)

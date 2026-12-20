@@ -16,6 +16,7 @@ Singleton {
     readonly property var all: [
         WallpaperExtension,
         WifiExtension,
+        BluetoothExtension,
         ChatsExtension,
         ThemeExtension
     ]
