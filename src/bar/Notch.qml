@@ -161,6 +161,8 @@ PanelWindow {
     property int actionsMenuHeight: 0
     readonly property bool appActionsMode: launcherMode === "appActions"
     property int selectedIndex: 0
+    property int menuItemEntranceRevision: 0
+    property bool menuItemEntrancePending: false
     signal wallpaperSwitcherRequested()
     readonly property bool wifiMode: launcherMode === WifiExtension.extensionId
     readonly property bool wifiPasswordMode: wifiMode && WifiExtension.passwordMode
@@ -259,11 +261,26 @@ PanelWindow {
     onMenuOpenChanged: {
         if (menuOpen) {
             selectedIndex = 0;
+            scheduleMenuItemEntrance();
             Qt.callLater(function() {
                 appListView.positionViewAtBeginning();
                 searchInput.forceActiveFocus();
             });
         }
+    }
+
+    onLauncherModeChanged: scheduleMenuItemEntrance()
+    onChatsModeChanged: if (chatsMode) scheduleMenuItemEntrance()
+    onChatActionsModeChanged: if (chatActionsMode) scheduleMenuItemEntrance()
+    onChatRenameModeChanged: if (chatRenameMode) scheduleMenuItemEntrance()
+    onChatDeleteModeChanged: if (chatDeleteMode) scheduleMenuItemEntrance()
+    onWifiPasswordModeChanged: if (wifiPasswordMode) scheduleMenuItemEntrance()
+
+    function scheduleMenuItemEntrance() {
+        if (!menuOpen)
+            return;
+        menuItemEntrancePending = true;
+        menuItemEntranceTimer.restart();
     }
 
     function moveSelection(delta) {
@@ -398,6 +415,19 @@ PanelWindow {
         notch.menuOpening = true;
         notch.menuOpen = true;
         menuAnimationTimer.restart();
+    }
+
+    function returnToAppMenu() {
+        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+        if (modeExtension && typeof modeExtension.cancel === "function")
+            modeExtension.cancel();
+        notch.launcherMode = "apps";
+        notch.searchQuery = "";
+        notch.selectedIndex = 0;
+        Qt.callLater(function() {
+            appListView.positionViewAtBeginning();
+            searchInput.forceActiveFocus();
+        });
     }
 
     function newChatSessionId() {
@@ -1013,6 +1043,15 @@ PanelWindow {
     }
 
     Timer {
+        id: menuItemEntranceTimer
+        interval: 16
+        onTriggered: {
+            notch.menuItemEntranceRevision++;
+            notch.menuItemEntrancePending = false;
+        }
+    }
+
+    Timer {
         id: exitTimer
         interval: 220
         onTriggered: {
@@ -1263,6 +1302,8 @@ PanelWindow {
                             notch.closeAppActions();
                         } else if (notch.chatActionsMode) {
                             notch.closeChatActions();
+                        } else if (modeExtension) {
+                            notch.returnToAppMenu();
                         } else {
                             notch.toggleMenu();
                         }
@@ -1315,6 +1356,7 @@ PanelWindow {
                     }
 
                     delegate: Rectangle {
+                        id: launcherEntry
                         required property var modelData
                         required property int index
                         width: appListView.width
@@ -1326,6 +1368,53 @@ PanelWindow {
                                 : (launcherMouse.containsMouse || chatRowHover.hovered
                                     || chatMoreMouse.containsMouse
                                     ? Theme.barHover : "transparent")
+
+                        function playEntrance() {
+                            if (!launcher.active)
+                                return;
+                            entranceAnimation.stop();
+                            opacity = 0;
+                            scale = 0.96;
+                            entranceAnimation.start();
+                        }
+
+                        Component.onCompleted: {
+                            if (notch.menuItemEntrancePending)
+                                playEntrance();
+                        }
+
+                        Connections {
+                            target: notch
+                            function onMenuItemEntranceRevisionChanged() {
+                                launcherEntry.playEntrance();
+                            }
+                        }
+
+                        SequentialAnimation {
+                            id: entranceAnimation
+                            PauseAnimation {
+                                duration: Math.max(0,
+                                    Math.min(launcherEntry.index * 26, 208))
+                            }
+                            ParallelAnimation {
+                                NumberAnimation {
+                                    target: launcherEntry
+                                    property: "opacity"
+                                    from: 0
+                                    to: 1
+                                    duration: 160
+                                    easing.type: Easing.OutCubic
+                                }
+                                NumberAnimation {
+                                    target: launcherEntry
+                                    property: "scale"
+                                    from: 0.96
+                                    to: 1
+                                    duration: 160
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
+                        }
 
                     Row {
                         visible: !notch.chatsMode
