@@ -57,11 +57,11 @@ RowLayout {
 
             Image {
                 anchors.verticalCenter: parent.verticalCenter
-                width: 16
-                height: 16
+                width: 20
+                height: 20
                 source: Icon.getPath(indicators.bluetoothIconName
                     + Theme.topBarIconSuffix)
-                sourceSize: Qt.size(15, 15)
+                sourceSize: Qt.size(20, 20)
                 smooth: true
             }
 

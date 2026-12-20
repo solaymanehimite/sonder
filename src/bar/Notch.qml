@@ -1427,13 +1427,15 @@ PanelWindow {
                             visible: !!modelData.isCalculatorResult
                             width: visible ? 20 : 0
                             height: parent.height
-                            text: "="
-                            color: Theme.textPrimary
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            font.family: Config.fontFamily
-                            font.pixelSize: Math.round(17 * Config.uiScale)
-                            font.weight: 650
+                            Image {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                source: Icon.getPath("equal")
+                                sourceSize: Qt.size(16, 16)
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                            }
                         }
 
                         Image {
@@ -1491,13 +1493,16 @@ PanelWindow {
                             visible: !!modelData.isWifiNetwork && !!modelData.connected
                             width: visible ? 20 : 0
                             height: parent.height
-                            text: "✓"
-                            color: Theme.accent
-                            horizontalAlignment: Text.AlignRight
-                            verticalAlignment: Text.AlignVCenter
-                            font.family: Config.fontFamily
-                            font.pixelSize: Math.round(15 * Config.uiScale)
-                            font.weight: 650
+                            Image {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 16
+                                height: 16
+                                source: Icon.getPath("check")
+                                sourceSize: Qt.size(16, 16)
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                            }
                         }
 
                         Text {
@@ -1676,14 +1681,14 @@ PanelWindow {
                                 Behavior on opacity {
                                     NumberAnimation { duration: 120 }
                                 }
-                                Text {
+                                Image {
                                     anchors.centerIn: parent
-                                    anchors.verticalCenterOffset: -2
-                                    text: "⋯"
-                                    color: Theme.notchText
-                                    font.family: Config.fontFamily
-                                    font.pixelSize: 18
-                                    font.weight: 600
+                                    width: 18
+                                    height: 18
+                                    source: Icon.getPath("more_horiz")
+                                    sourceSize: Qt.size(18, 18)
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
                                 }
                                 MouseArea {
                                     id: chatMoreMouse
@@ -1735,15 +1740,15 @@ PanelWindow {
                         source: Icon.getPath("pi-back")
                         visible: status === Image.Ready
                     }
-                    Text {
+                    Image {
                         anchors.centerIn: parent
                         visible: backIcon.status !== Image.Ready
-                        text: "‹"
-                        color: Theme.notchText
-                        font.family: Config.fontFamily
-                        font.pixelSize: 28
-                        font.weight: 400
-                        anchors.verticalCenterOffset: -2
+                        width: 18
+                        height: 18
+                        source: Icon.getPath("pi-back")
+                        sourceSize: Qt.size(18, 18)
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
                     }
                     MouseArea {
                         id: backMouse
@@ -2002,11 +2007,14 @@ PanelWindow {
                                 height: 18
                                 radius: 9
                                 color: Theme.panelSurface
-                                Text {
+                                Image {
                                     anchors.centerIn: parent
-                                    text: "×"
-                                    color: Theme.notchText
-                                    font.pixelSize: 16
+                                    width: 12
+                                    height: 12
+                                    source: Icon.getPath("close")
+                                    sourceSize: Qt.size(12, 12)
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
                                 }
                                 MouseArea {
                                     anchors.fill: parent
@@ -2288,14 +2296,15 @@ PanelWindow {
                     source: Icon.getPath("pi-send")
                     visible: (!notch.chatBusy || notch.chatCommandOpen) && status === Image.Ready
                 }
-                Text {
+                Image {
                     anchors.centerIn: parent
                     visible: (!notch.chatBusy || notch.chatCommandOpen) && sendIcon.status !== Image.Ready
-                    text: "↑"
-                    color: Theme.panelSurface
-                    font.family: Config.fontFamily
-                    font.pixelSize: 19
-                    font.weight: 600
+                    width: 16
+                    height: 16
+                    source: Icon.getPath("pi-send")
+                    sourceSize: Qt.size(16, 16)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
                 }
                 Rectangle {
                     anchors.centerIn: parent

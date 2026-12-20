@@ -46,11 +46,11 @@ Image {
     }
 
     source: Icon.getPath(iconName + iconSuffix)
-    width: 16
-    height: 16
-    sourceSize.width: 15 * rasterScale
-    sourceSize.height: 15 * rasterScale
-    Layout.preferredWidth: 16
-    Layout.preferredHeight: 16
+    width: 20
+    height: 20
+    sourceSize.width: 20 * rasterScale
+    sourceSize.height: 20 * rasterScale
+    Layout.preferredWidth: 20
+    Layout.preferredHeight: 20
     smooth: true
 }

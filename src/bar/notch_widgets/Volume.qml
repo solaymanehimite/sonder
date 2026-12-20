@@ -6,13 +6,13 @@ Image {
 
     property real rasterScale: 1.0
 
-    width: 16
-    height: 16
-    sourceSize.width: 15 * volume.rasterScale
-    sourceSize.height: 15 * volume.rasterScale
+    width: 20
+    height: 20
+    sourceSize.width: 20 * volume.rasterScale
+    sourceSize.height: 20 * volume.rasterScale
     Layout.alignment: Qt.AlignVCenter
-    Layout.preferredWidth: 16
-    Layout.preferredHeight: 16
+    Layout.preferredWidth: 20
+    Layout.preferredHeight: 20
     smooth: true
     asynchronous: true
 }
