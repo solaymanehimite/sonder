@@ -19,9 +19,9 @@ PanelWindow {
 
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter
-        width: 280 - notch.osdContentInset * 2
-        height: notch.osdHeight
-        visible: active || opacity > 0
+        width: Math.max(0, parent.width - notch.osdContentInset * 2)
+        height: parent.height
+        visible: !notch.menuState && (active || opacity > 0)
         opacity: active ? 1 : 0
         Behavior on opacity {
             SpringAnimation {
@@ -164,10 +164,6 @@ PanelWindow {
     signal wallpaperSwitcherRequested()
     readonly property bool wifiMode: launcherMode === WifiExtension.extensionId
     readonly property bool wifiPasswordMode: wifiMode && WifiExtension.passwordMode
-    readonly property bool extensionBusy: {
-        const modeExtension = ExtensionRegistry.forMode(launcherMode);
-        return !!modeExtension && !!modeExtension.busy;
-    }
     readonly property bool chatsMode: launcherMode === ChatsExtension.extensionId
         && ChatsExtension.view === "chats"
     readonly property bool chatActionsMode: launcherMode === ChatsExtension.extensionId
@@ -182,18 +178,6 @@ PanelWindow {
         return modeExtension ? modeExtension.rowHeight : 36;
     }
     readonly property int menuWidth: Math.round(320 * Config.uiScale)
-    TextMetrics {
-        id: scanningLabelMetrics
-        text: {
-            const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
-            return modeExtension ? modeExtension.busyLabel : "Working";
-        }
-        font.family: Config.fontFamily
-        font.pixelSize: Math.round(15 * Config.uiScale)
-        font.weight: 550
-    }
-    readonly property int scanningWidth: Math.round(
-        scanningLabelMetrics.advanceWidth + 18 + Config.space8 + 32)
     readonly property string searchPlaceholder: {
         const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
         if (modeExtension)
@@ -334,12 +318,7 @@ PanelWindow {
                 extension.enter();
                 notch.searchQuery = "";
                 notch.selectedIndex = 0;
-                Qt.callLater(function() {
-                    if (extension.busy)
-                        scanningLayer.forceActiveFocus();
-                    else
-                        searchInput.forceActiveFocus();
-                });
+                Qt.callLater(function() { searchInput.forceActiveFocus(); });
             } else if (result === "wallpaper") {
                 notch.toggleMenu();
                 wallpaperSwitcherRequested();
@@ -1129,21 +1108,16 @@ PanelWindow {
                 epsilon: 0.01
             }
         }
-        width: notch.extensionBusy
-            ? notch.scanningWidth
-            : (notch.menuOpen || notch.menuOpening
-                ? (notch.chatMode ? notch.chatWidth : notch.menuWidth)
-                : (notch.osdLayoutState ? 280 : Math.max(132,
-                    Math.round(idleClock.implicitWidth + 32))))
+        width: notch.menuOpen || notch.menuOpening
+            ? (notch.chatMode ? notch.chatWidth : notch.menuWidth)
+            : (notch.osdLayoutState ? 280 : Math.max(132,
+                Math.round(idleClock.implicitWidth + 32)))
         Behavior on width {
             enabled: !notch.chatGeometrySettled
             NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
         }
-        height: notch.extensionBusy
-            ? notch.osdHeight
-            : (notch.menuOpen || notch.menuOpening
-                ? notch.menuHeight
-                : notch.osdHeight)
+        height: notch.menuOpen || notch.menuOpening
+            ? notch.menuHeight : notch.osdHeight
         radius: notch.chatMode ? notch.menuCornerRadius : notch.notchCornerRadius
         Behavior on radius {
             enabled: !notch.chatGeometrySettled
@@ -1162,17 +1136,16 @@ PanelWindow {
 
         Column {
             id: launcher
-            readonly property bool active: notch.menuOpen && !notch.extensionBusy
-                && !notch.chatMode
+            readonly property bool active: notch.menuOpen && !notch.chatMode
                 && (notch.launcherMode === "apps" || notch.appActionsMode
                     || notch.wifiMode || notch.chatsMode || notch.chatActionsMode
-                    || notch.chatRenameMode || notch.chatDeleteMode)
+                    || notch.chatRenameMode || notch.chatDeleteMode
+                    || !!ExtensionRegistry.forMode(notch.launcherMode))
             visible: active || opacity > 0
             enabled: active
             opacity: active ? 1 : 0
             scale: active ? 1 : 0.7
             Behavior on opacity {
-                enabled: !notch.extensionBusy
                 SpringAnimation {
                     spring: 11
                     damping: 0.75
@@ -1181,7 +1154,6 @@ PanelWindow {
                 }
             }
             Behavior on scale {
-                enabled: !notch.extensionBusy
                 SpringAnimation {
                     spring: 14
                     damping: 0.72
@@ -1189,13 +1161,16 @@ PanelWindow {
                     epsilon: 0.01
                 }
             }
-            // Lay out at the final menu size and let the pill clip/reveal us.
-            // Binding these to the animated surface width/height forced a full
-            // text/list re-layout on every frame of the open/close animation.
+            // The long app list keeps its final layout; focused modes reflow
+            // with the pill's animated geometry.
             x: Math.round((parent.width - width) / 2)
             y: 14
-            width: Math.max(0, notch.menuWidth - 24)
-            height: Math.max(0, notch.menuHeight - 14)
+            width: notch.launcherMode === "apps"
+                ? Math.max(0, notch.menuWidth - 24)
+                : Math.max(0, parent.width - 24)
+            height: notch.launcherMode === "apps"
+                ? Math.max(0, notch.menuHeight - 14)
+                : Math.max(0, parent.height - 14)
             spacing: Config.space8
 
             TextInput {
@@ -1637,13 +1612,13 @@ PanelWindow {
 
         Item {
             id: chatLayer
-            // Fixed chat geometry centered in the pill; same anti-relayout
-            // reasoning as the launcher above.
-            x: Math.round((parent.width - width) / 2)
-            y: Math.round((parent.height - height) / 2)
-            width: notch.chatWidth
-            height: notch.chatHeight
-            visible: opacity > 0
+            // Let the conversation layout follow the expanding and shrinking
+            // surface just like the other menu modes.
+            x: 0
+            y: 0
+            width: parent.width
+            height: parent.height
+            visible: notch.chatMode && opacity > 0
             enabled: notch.chatMode && notch.menuOpen
             opacity: enabled ? 1 : 0
             Behavior on opacity {
@@ -2287,96 +2262,20 @@ PanelWindow {
             }
         }
 
-        Item {
-            id: scanningLayer
-            anchors.fill: parent
-            visible: opacity > 0
-            opacity: notch.extensionBusy ? 1 : 0
-            focus: notch.extensionBusy
-            enabled: notch.extensionBusy
-            Behavior on opacity {
-                SpringAnimation {
-                    spring: 11
-                    damping: 0.75
-                    mass: 1.6
-                    epsilon: 0.01
-                }
-            }
-            Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Escape) {
-                    notch.toggleMenu();
-                    event.accepted = true;
-                }
-            }
-
-            Row {
-                id: scanningRow
-                anchors.centerIn: parent
-                spacing: Config.space8
-
-                Item {
-                    width: 18
-                    height: 18
-                    anchors.verticalCenter: parent.verticalCenter
-
-                    Canvas {
-                        id: spinnerCanvas
-                        anchors.fill: parent
-                        antialiasing: true
-                        onPaint: {
-                            const ctx = getContext("2d");
-                            ctx.reset();
-                            ctx.strokeStyle = Theme.notchText;
-                            ctx.lineWidth = 2.4;
-                            ctx.lineCap = "round";
-                            ctx.beginPath();
-                            ctx.arc(width / 2, height / 2, 7,
-                                -Math.PI / 2, Math.PI);
-                            ctx.stroke();
-                        }
-                        Connections {
-                            target: Theme
-                            function onNotchTextChanged() { spinnerCanvas.requestPaint(); }
-                        }
-                        NumberAnimation on rotation {
-                            from: 0
-                            to: 360
-                            duration: 800
-                            loops: Animation.Infinite
-                            running: notch.extensionBusy
-                        }
-                    }
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: {
-                        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
-                        return modeExtension ? modeExtension.busyLabel : "Working";
-                    }
-                    color: Theme.notchText
-                    font.family: Config.fontFamily
-                    font.pixelSize: Math.round(15 * Config.uiScale)
-                    font.weight: 550
-                    verticalAlignment: Text.AlignVCenter
-                }
-            }
-        }
-
         NotchOsd { mode: "volume" }
         NotchOsd { mode: "brightness" }
     }
 
-    // Keep the idle clock anchored to its original position while the OSD
-    // pill moves to the center of the reserved zone.
+    // Keep the idle clock layer aligned to the animated surface so its
+    // contents follow the same geometry transition as OSDs and menus.
     Item {
         id: idleClockLayer
-        x: (parent.width - width) / 2
-        y: notch.centeredTopPadding
-        width: Math.max(132, Math.round(idleClock.implicitWidth + 32))
-        height: notch.osdHeight
+        x: surface.x
+        y: surface.y
+        width: surface.width
+        height: surface.height
         z: 2
-        visible: !notch.menuState || opacity > 0
+        visible: !notch.menuState && opacity > 0
         opacity: notch.menuState || notch.osdLayoutState ? 0 : 1
         Behavior on opacity {
             SpringAnimation {

@@ -1,12 +1,10 @@
 pragma Singleton
 
 import Quickshell
-import Quickshell.Io
+import Quickshell.Networking
 import QtQuick
 
-// Wi-Fi mode: scans with nmcli, lists networks and handles the saved-network
-// fallback / password prompt. The launcher UI is driven entirely through the
-// generic extension contract in ExtensionRegistry.
+// Native NetworkManager-backed Wi-Fi actions and network list.
 Singleton {
     id: extension
 
@@ -18,113 +16,214 @@ Singleton {
     readonly property var keywords: ["wifi", "wi-fi", "wireless", "network",
         "networks", "internet"]
 
-    property var networks: []
-    property string pendingSsid: ""
-    property string error: ""
-    property bool tryingSaved: false
-    property bool busy: false
-    property bool passwordMode: false
-    property string inputText: ""
-    property bool scanOutputDone: false
-    property bool scanExited: false
-    property bool scanReady: false
-
+    readonly property var wifiDevice: {
+        const devices = Networking.devices.values || [];
+        return devices.find(device => device.type === DeviceType.Wifi) || null;
+    }
+    readonly property bool available:
+        Networking.backend === NetworkBackendType.NetworkManager
+    readonly property int rowHeight: 36
     readonly property string busyLabel: "Scanning networks"
     readonly property string placeholder: passwordMode
-        ? "Password for " + pendingSsid : "Search Wi-Fi networks"
+        ? "Password for " + pendingNetworkName : "Search Wi-Fi networks"
     readonly property bool secureInput: passwordMode
     readonly property bool readOnly: false
-    readonly property string rowStyle: ""
-    readonly property int rowHeight: 36
-    signal closeRequested()
 
-    function entries(query) {
-        const text = String(query || "").trim().toLowerCase();
-        const filtered = extension.networks.filter(network => !text
-            || String(network.ssid || "").toLowerCase().includes(text));
-        const result = filtered.map(network => ({
-            name: network.ssid,
-            ssid: network.ssid,
-            security: network.security,
-            signal: network.signal,
-            connected: network.connected,
-            isWifiNetwork: true,
-            iconName: "wifi/full"
-        }));
-        if (result.length === 0 && extension.error && !text)
-            result.push({
-                name: extension.error,
-                isWifiInfo: true,
-                iconName: "wifi/full"
-            });
-        return result;
-    }
+    property bool busy: false
+    property bool waitingForScan: false
+    property bool passwordMode: false
+    property string inputText: ""
+    property string error: ""
+    property string pendingNetworkName: ""
+    property var pendingNetwork: null
+
+    signal closeRequested()
 
     function activate() {
         return "mode";
     }
 
-    function enter() {
-        extension.passwordMode = false;
-        extension.inputText = "";
-        extension.pendingSsid = "";
-        extension.error = "";
-        extension.networks = [];
-        extension.scanOutputDone = false;
-        extension.scanExited = false;
-        extension.scanReady = false;
-        extension.busy = true;
-        extension.scanMinTimer.restart();
-        extension.scanProcess.running = true;
-    }
+    function entries(query) {
+        const text = String(query || "").trim().toLowerCase();
+        const result = [];
+        if (!extension.available) {
+            result.push({ name: "Wi-Fi needs NetworkManager",
+                isWifiInfo: true, iconName: "wifi/unknown" });
+            return result;
+        }
+        if (!Networking.wifiHardwareEnabled) {
+            result.push({ name: "Wi-Fi disabled by hardware",
+                isWifiInfo: true, iconName: "wifi/none" });
+            return result;
+        }
+        const wifiEnabled = Networking.wifiEnabled;
+        const toggleName = wifiEnabled ? "Turn Wi-Fi off" : "Turn Wi-Fi on";
+        if (!text || toggleName.toLowerCase().includes(text)
+                || "wifi wi-fi wireless adapter power".includes(text)) {
+            result.push({
+                name: toggleName,
+                description: wifiEnabled ? "Enabled" : "Disabled",
+                isWifiToggle: true,
+                iconName: wifiEnabled ? "wifi/full" : "wifi/none"
+            });
+        }
 
-    function cancel() {
-        if (!extension.busy && !extension.passwordMode && !extension.pendingSsid)
-            return;
-        extension.busy = false;
-        extension.passwordMode = false;
-        extension.inputText = "";
-        extension.pendingSsid = "";
-        extension.scanMinTimer.stop();
-        extension.scanProcess.running = false;
-    }
+        if (!wifiEnabled) {
+            if (!text || "wifi is off enable wireless".includes(text))
+                result.push({ name: "Wi-Fi is off", isWifiInfo: true,
+                    iconName: "wifi/none" });
+            return result;
+        }
+        if (extension.passwordMode) {
+            if (extension.error)
+                result.push({ name: extension.error, isWifiInfo: true,
+                    iconName: "wifi/unknown" });
+            return result;
+        }
+        if (extension.busy) {
+            result.push({ name: extension.busyLabel + "…", isWifiInfo: true,
+                iconName: "wifi/unknown" });
+            return result;
+        }
+        if (extension.error) {
+            result.push({ name: extension.error, isWifiInfo: true,
+                iconName: "wifi/unknown" });
+            return result;
+        }
 
-    function maybeFinishScan() {
-        if (!extension.busy || !extension.scanReady || extension.scanMinTimer.running)
-            return;
-        extension.busy = false;
-    }
-
-    function connect(network) {
-        if (!network || !network.ssid)
-            return;
-        extension.pendingSsid = network.ssid;
-        extension.error = "";
-        extension.tryingSaved = network.security !== "" && network.security !== "--";
-        extension.connectProcess.command = extension.tryingSaved
-            ? ["nmcli", "connection", "up", "id", network.ssid]
-            : ["nmcli", "device", "wifi", "connect", network.ssid];
-        extension.connectProcess.running = true;
+        const device = extension.wifiDevice;
+        if (!device) {
+            result.push({ name: "No Wi-Fi adapter found", isWifiInfo: true,
+                iconName: "wifi/none" });
+            return result;
+        }
+        const networks = device ? (device.networks.values || []) : [];
+        const filtered = networks.filter(network => !text
+            || String(network.name || "").toLowerCase().includes(text));
+        const sorted = filtered.slice().sort((a, b) => {
+            if (!!a.connected !== !!b.connected)
+                return a.connected ? -1 : 1;
+            return (b.signalStrength || 0) - (a.signalStrength || 0)
+                || String(a.name || "").localeCompare(String(b.name || ""));
+        });
+        for (const network of sorted) {
+            result.push({
+                name: String(network.name || "Hidden network"),
+                description: network.connected ? "Connected"
+                    : (network.known ? "Saved" : ""),
+                network: network,
+                known: !!network.known,
+                connected: !!network.connected,
+                secure: network.security !== WifiSecurityType.Open,
+                isWifiNetwork: true,
+                iconName: network.connected ? "wifi/full" : "wifi/half_full"
+            });
+        }
+        if (result.length === 1 && !text)
+            result.push({ name: "No networks found", isWifiInfo: true,
+                iconName: "wifi/none" });
+        return result;
     }
 
     function activateEntry(entry) {
-        if (!entry || entry.isWifiInfo)
+        if (!entry)
             return;
+        if (entry.isWifiToggle) {
+            toggleWifi();
+            return;
+        }
         if (entry.isWifiNetwork)
-            extension.connect(entry);
+            connect(entry);
+    }
+
+    function enter() {
+        extension.passwordMode = false;
+        extension.inputText = "";
+        extension.error = "";
+        extension.pendingNetwork = null;
+        extension.pendingNetworkName = "";
+        extension.waitingForScan = false;
+        extension.busy = false;
+        if (!Networking.wifiEnabled)
+            return;
+        extension.beginScan();
+    }
+
+    function beginScan() {
+        if (!extension.available || !Networking.wifiEnabled)
+            return;
+        extension.passwordMode = false;
+        extension.error = "";
+        extension.waitingForScan = true;
+        extension.busy = true;
+        const device = extension.wifiDevice;
+        if (device)
+            device.scannerEnabled = true;
+        scanTimer.restart();
+    }
+
+    function finishScan() {
+        scanTimer.stop();
+        const device = extension.wifiDevice;
+        if (device)
+            device.scannerEnabled = false;
+        extension.waitingForScan = false;
+        extension.busy = false;
+    }
+
+    function cancel() {
+        scanTimer.stop();
+        const device = extension.wifiDevice;
+        if (device)
+            device.scannerEnabled = false;
+        extension.waitingForScan = false;
+        extension.busy = false;
+        extension.passwordMode = false;
+        extension.inputText = "";
+        extension.pendingNetwork = null;
+        extension.pendingNetworkName = "";
+    }
+
+    function toggleWifi() {
+        if (!extension.available || !Networking.wifiHardwareEnabled)
+            return;
+        const enabled = !Networking.wifiEnabled;
+        Networking.wifiEnabled = enabled;
+        extension.error = "";
+        if (enabled) {
+            extension.beginScan();
+        } else {
+            extension.cancel();
+        }
+    }
+
+    function connect(entry) {
+        const network = entry ? entry.network : null;
+        if (!network || network.connected)
+            return;
+        extension.pendingNetwork = network;
+        extension.pendingNetworkName = String(network.name || "Wi-Fi network");
+        extension.error = "";
+        if (entry.known || !entry.secure) {
+            extension.passwordMode = false;
+            network.connect();
+            return;
+        }
+        extension.passwordMode = true;
+        extension.inputText = "";
     }
 
     function submitInput(text) {
-        if (!extension.secureInput)
+        if (!extension.passwordMode || !extension.pendingNetwork)
             return false;
         const password = String(text !== undefined && text !== null
             ? text : extension.inputText);
         if (!password)
             return true;
-        extension.inputText = password;
-        extension.connectProcess.command = ["nmcli", "device", "wifi", "connect",
-            extension.pendingSsid, "password", password];
-        extension.connectProcess.running = true;
+        extension.inputText = "";
+        extension.passwordMode = false;
+        extension.error = "Connecting to " + extension.pendingNetworkName + "…";
+        extension.pendingNetwork.connectWithPsk(password);
         return true;
     }
 
@@ -133,87 +232,58 @@ Singleton {
             return false;
         extension.passwordMode = false;
         extension.inputText = "";
+        extension.pendingNetwork = null;
+        extension.pendingNetworkName = "";
+        extension.error = "";
         return true;
     }
 
-    function contextAction(entry, index, query) {
-        return false;
+    Connections {
+        target: extension.wifiDevice ? extension.wifiDevice.networks : null
+        ignoreUnknownSignals: true
+        function onValuesChanged() {
+            if (extension.waitingForScan && extension.wifiDevice
+                    && extension.wifiDevice.networks.values.length > 0)
+                extension.finishScan();
+        }
+    }
+
+    Connections {
+        target: Networking
+        function onWifiEnabledChanged() {
+            if (!Networking.wifiEnabled) {
+                extension.cancel();
+            } else if (extension.waitingForScan) {
+                const device = extension.wifiDevice;
+                if (device)
+                    device.scannerEnabled = true;
+            }
+        }
+    }
+
+    Connections {
+        target: extension.pendingNetwork
+        ignoreUnknownSignals: true
+        function onConnectionFailed(reason) {
+            extension.error = "Could not connect to " + extension.pendingNetworkName;
+            extension.passwordMode = false;
+            extension.pendingNetwork = null;
+            extension.pendingNetworkName = "";
+        }
+        function onStateChanged() {
+            if (extension.pendingNetwork
+                    && extension.pendingNetwork.state === ConnectionState.Connected) {
+                extension.pendingNetwork = null;
+                extension.pendingNetworkName = "";
+                extension.error = "";
+                extension.closeRequested();
+            }
+        }
     }
 
     Timer {
-        id: scanMinTimer
-        interval: 550
-        onTriggered: extension.maybeFinishScan()
-    }
-
-    Process {
-        id: scanProcess
-        command: ["nmcli", "-t", "--escape", "no",
-            "-f", "SSID,SECURITY,SIGNAL,IN-USE", "device", "wifi", "list"]
-        stdout: StdioCollector {
-            id: scanOutput
-            onStreamFinished: {
-                if (!extension.busy)
-                    return;
-                const found = {};
-                const lines = scanOutput.text.trim().split("\n");
-                for (const line of lines) {
-                    const parts = line.split(":");
-                    if (parts.length < 4)
-                        continue;
-                    const connected = parts.pop().trim() === "*";
-                    const signal = Number(parts.pop()) || 0;
-                    const security = parts.pop();
-                    const ssid = parts.join(":");
-                    if (!ssid)
-                        continue;
-                    if (!found[ssid] || signal > found[ssid].signal)
-                        found[ssid] = {
-                            ssid: ssid,
-                            security: security,
-                            signal: signal,
-                            connected: connected
-                        };
-                }
-                extension.networks = Object.values(found).sort((a, b) =>
-                    b.signal - a.signal || a.ssid.localeCompare(b.ssid));
-                extension.scanOutputDone = true;
-                if (extension.scanExited)
-                    extension.scanReady = true;
-                extension.maybeFinishScan();
-            }
-        }
-        onExited: function(exitCode) {
-            if (!extension.busy)
-                return;
-            if (exitCode !== 0 && extension.networks.length === 0)
-                extension.error = "Unable to scan for networks";
-            extension.scanExited = true;
-            if (extension.scanOutputDone)
-                extension.scanReady = true;
-            extension.maybeFinishScan();
-        }
-    }
-
-    Process {
-        id: connectProcess
-        stdout: StdioCollector { id: connectOutput }
-        stderr: StdioCollector { id: connectError }
-        onExited: function(exitCode) {
-            if (exitCode === 0) {
-                extension.passwordMode = false;
-                extension.inputText = "";
-                extension.pendingSsid = "";
-                extension.closeRequested();
-                return;
-            }
-            if (extension.tryingSaved) {
-                extension.tryingSaved = false;
-                extension.passwordMode = true;
-                extension.inputText = "";
-                return;
-            }
-            extension.error = "Could not connect to " + extension.pendingSsid;
-        }
+        id: scanTimer
+        interval: 5000
+        onTriggered: extension.finishScan()
     }
 }

@@ -20,7 +20,7 @@ Singleton {
 
     readonly property var adapter: Bluetooth.defaultAdapter
     readonly property int rowHeight: 36
-    readonly property bool busy: adapter ? adapter.discovering : false
+    property bool busy: false
     readonly property string busyLabel: "Searching for Bluetooth devices"
     readonly property string placeholder: "Search Bluetooth devices"
 
@@ -54,11 +54,20 @@ Singleton {
                 iconName: currentAdapter.enabled ? "bluetooth/off" : "bluetooth/on"
             });
         }
+        if (!currentAdapter.enabled) {
+            if (!text || "bluetooth is off enable".includes(text))
+                result.push({ name: "Bluetooth is off", isBluetoothInfo: true,
+                    iconName: "bluetooth/off" });
+            return result;
+        }
+        if (extension.busy) {
+            result.push({ name: extension.busyLabel + "…",
+                isBluetoothInfo: true, iconName: "bluetooth/on" });
+            return result;
+        }
 
         const devices = currentAdapter.devices.values || [];
-        const visibleDevices = devices.filter(device =>
-            device.paired || device.connected || currentAdapter.discovering);
-        const ordered = visibleDevices.slice().sort((a, b) => {
+        const ordered = devices.slice().sort((a, b) => {
             if (!!a.connected !== !!b.connected)
                 return a.connected ? -1 : 1;
             if (!!a.paired !== !!b.paired)
@@ -71,7 +80,7 @@ Singleton {
                 || "Unknown device");
             if (text && !name.toLowerCase().includes(text))
                 continue;
-            const description = device.connected ? "Connected"
+            const description = device.connected ? "Connected · click to disconnect"
                 : (device.pairing ? "Pairing…"
                     : (device.paired ? "Paired · click to connect" : "Click to pair"));
             result.push({
@@ -98,13 +107,24 @@ Singleton {
         const currentAdapter = extension.adapter;
         extension.startedDiscovery = !!currentAdapter
             && currentAdapter.enabled && !currentAdapter.discovering;
+        extension.busy = !!currentAdapter && currentAdapter.enabled;
         if (extension.startedDiscovery)
             currentAdapter.discovering = true;
         discoveryTimer.restart();
     }
 
+    function finishDiscovery() {
+        discoveryTimer.stop();
+        const currentAdapter = extension.adapter;
+        if (extension.startedDiscovery && currentAdapter)
+            currentAdapter.discovering = false;
+        extension.startedDiscovery = false;
+        extension.busy = false;
+    }
+
     function cancel() {
         discoveryTimer.stop();
+        extension.busy = false;
         const currentAdapter = extension.adapter;
         if (extension.startedDiscovery && currentAdapter)
             currentAdapter.discovering = false;
@@ -120,7 +140,12 @@ Singleton {
         if (!entry || !currentAdapter)
             return;
         if (entry.isBluetoothToggle) {
-            currentAdapter.enabled = !currentAdapter.enabled;
+            const enabled = !currentAdapter.enabled;
+            currentAdapter.enabled = enabled;
+            if (enabled)
+                extension.enter();
+            else
+                extension.cancel();
             return;
         }
         if (!entry.isBluetoothDevice)
@@ -139,12 +164,16 @@ Singleton {
 
     Timer {
         id: discoveryTimer
-        interval: 12000
-        onTriggered: {
-            const currentAdapter = extension.adapter;
-            if (extension.startedDiscovery && currentAdapter)
-                currentAdapter.discovering = false;
-            extension.startedDiscovery = false;
+        interval: 8000
+        onTriggered: extension.finishDiscovery()
+    }
+
+    Connections {
+        target: extension.adapter
+        ignoreUnknownSignals: true
+        function onEnabledChanged() {
+            if (extension.adapter && !extension.adapter.enabled)
+                extension.cancel();
         }
     }
 }
