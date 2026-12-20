@@ -45,11 +45,6 @@ PanelWindow {
         targetScreen: bar.screen
     }
 
-    Dock {
-        hostWindow: bar
-        wallpaperActive: wallpaperSurface.active
-    }
-
     RightIndicators {
     }
 }
