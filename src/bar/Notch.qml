@@ -1162,7 +1162,7 @@ PanelWindow {
             enabled: !notch.chatGeometrySettled
             NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
         }
-        color: "#000000"
+        color: "#E6000000"
         border.width: 0
 
         clip: true
