@@ -28,8 +28,7 @@ PanelWindow {
         right: bar.barGap
     }
     exclusiveZone: reservedHeight
-    // During wallpaper browsing the bar stays above the wallpaper while
-    // windows remain covered. Restore its usual layer afterward.
+    // Keep the bar above the transparent picker while windows fade away.
     WlrLayershell.layer: wallpaperSurface.active ? WlrLayer.Overlay : WlrLayer.Top
 
     implicitHeight: Config.barHeight + exclusiveZonePadding * 2

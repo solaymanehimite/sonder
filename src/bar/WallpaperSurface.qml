@@ -5,8 +5,8 @@ import QtQuick
 
 import qs.src.services
 
-// The wallpaper and its browser are the SAME layer-shell surface. Its image
-// stays mounted while the surface temporarily moves above application windows.
+// Wallpaper cards stay on the background layer, behind real Hyprland windows.
+// A separate transparent input layer handles the picker without hiding them.
 PanelWindow {
     id: wallpaperSurface
     property var targetScreen
@@ -14,9 +14,8 @@ PanelWindow {
     visible: true
     color: "#101116"
     anchors { top: true; bottom: true; left: true; right: true }
-    // Stay below the bar's Overlay layer but above application windows.
-    WlrLayershell.layer: active ? WlrLayer.Top : WlrLayer.Background
-    WlrLayershell.keyboardFocus: active ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.layer: WlrLayer.Background
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "quickshell-wallpaper"
 
@@ -29,8 +28,8 @@ PanelWindow {
     property bool opening: false
     property bool closing: false
     property bool confirming: false
-    property bool applyFinished: false
-    property bool expandFinished: false
+    property bool expanding: false
+    property string pendingPath: ""
     property bool openRequested: false
     property bool scanFinished: false
     property bool stateLoaded: false
@@ -60,10 +59,13 @@ PanelWindow {
         opening = true
         closing = false
         confirming = false
+        expanding = false
         active = true
         openRequested = false
+        restoreBlurTimer.stop()
+        hideWindows.running = true
         revealTimer.restart()
-        Qt.callLater(function() { keyTarget.forceActiveFocus() })
+        Qt.callLater(function() { pickerKeys.forceActiveFocus() })
     }
 
     function ready() {
@@ -85,22 +87,23 @@ PanelWindow {
             return
         }
         confirming = true
-        applyFinished = false
-        expandFinished = false
+        pendingPath = wallpapers[index]
+        // Start the wallpaper expansion and window fade together. The script
+        // saves the selection immediately and generates the palette later.
+        expanding = true
         expandTimer.restart()
-        if (wallpapers[index] === currentPath) {
-            applyFinished = true
-        } else {
-            applyWallpaper.command = [Quickshell.shellDir + "/scripts/apply-wallpaper.sh", wallpapers[index]]
+        showWindows.running = true
+        if (pendingPath !== currentPath) {
+            applyWallpaper.command = [Quickshell.shellDir + "/scripts/apply-wallpaper.sh", pendingPath]
             applyWallpaper.running = true
         }
     }
 
     function finishConfirmation() {
-        if (!confirming || !applyFinished || !expandFinished) return
+        if (!confirming) return
         active = false
         confirming = false
-        // The selected Image is now the background Image; no other surface is revealed.
+        expanding = false
     }
 
     function cancel() {
@@ -109,6 +112,7 @@ PanelWindow {
         if (original >= 0) selectedIndex = original
         closing = true
         cancelTimer.restart()
+        showWindows.running = true
     }
 
     Process {
@@ -149,30 +153,58 @@ PanelWindow {
             if (exitCode !== 0) {
                 console.warn("Could not set wallpaper:", wallpaperSurface.wallpapers[wallpaperSurface.selectedIndex])
                 wallpaperSurface.confirming = false
+                wallpaperSurface.expanding = false
                 wallpaperSurface.expandTimer.stop()
+                const original = wallpaperSurface.wallpapers.indexOf(wallpaperSurface.currentPath)
+                if (original >= 0) wallpaperSurface.selectedIndex = original
+                wallpaperSurface.closing = true
+                wallpaperSurface.cancelTimer.restart()
+                showWindows.running = true
                 return
             }
-            wallpaperSurface.currentPath = wallpaperSurface.wallpapers[wallpaperSurface.selectedIndex]
-            wallpaperSurface.applyFinished = true
-            wallpaperSurface.finishConfirmation()
+            wallpaperSurface.currentPath = wallpaperSurface.pendingPath
         }
+    }
+    Process {
+        id: hideWindows
+        command: ["hyprctl", "eval", "wallpaperWindowFade.hide()"]
+        onExited: function(exitCode) {
+            if (exitCode !== 0)
+                console.warn("Could not fade windows for wallpaper picker")
+        }
+    }
+    Process {
+        id: showWindows
+        command: ["hyprctl", "eval", "wallpaperWindowFade.show()"]
+        onExited: function(exitCode) {
+            if (exitCode !== 0)
+                console.warn("Could not restore window opacity")
+            else if (!wallpaperSurface.active || wallpaperSurface.expanding || wallpaperSurface.closing)
+                restoreBlurTimer.restart()
+        }
+    }
+    Process {
+        id: restoreBlur
+        command: ["hyprctl", "eval", "wallpaperWindowFade.restore_blur()"]
+    }
+    Timer {
+        id: restoreBlurTimer
+        interval: 260
+        onTriggered: restoreBlur.running = true
     }
     Timer {
         id: revealTimer
-        interval: 55
+        interval: 30
         onTriggered: wallpaperSurface.opening = false
     }
     Timer {
         id: expandTimer
-        interval: 480
-        onTriggered: {
-            wallpaperSurface.expandFinished = true
-            wallpaperSurface.finishConfirmation()
-        }
+        interval: 340
+        onTriggered: wallpaperSurface.finishConfirmation()
     }
     Timer {
         id: cancelTimer
-        interval: 480
+        interval: 340
         onTriggered: {
             wallpaperSurface.active = false
             wallpaperSurface.closing = false
@@ -183,31 +215,53 @@ PanelWindow {
         scanWallpapers.running = true
     }
 
-    Item {
-        id: keyTarget
-        anchors.fill: parent
-        focus: wallpaperSurface.active
-        Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Left) {
-                wallpaperSurface.move(-1)
-                event.accepted = true
-            } else if (event.key === Qt.Key_Right) {
-                wallpaperSurface.move(1)
-                event.accepted = true
-            } else if (event.key === Qt.Key_Enter || event.key === Qt.Key_Return) {
-                wallpaperSurface.choose(wallpaperSurface.selectedIndex)
-                event.accepted = true
-            } else if (event.key === Qt.Key_Escape) {
-                wallpaperSurface.cancel()
-                event.accepted = true
+    PanelWindow {
+        id: pickerInput
+        screen: wallpaperSurface.targetScreen
+        visible: wallpaperSurface.active
+        color: "transparent"
+        anchors { top: true; bottom: true; left: true; right: true }
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "quickshell-wallpaper-picker"
+
+        Item {
+            id: pickerKeys
+            anchors.fill: parent
+            focus: wallpaperSurface.active
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Left) {
+                    wallpaperSurface.move(-1)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Right) {
+                    wallpaperSurface.move(1)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Enter || event.key === Qt.Key_Return) {
+                    wallpaperSurface.choose(wallpaperSurface.selectedIndex)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Escape) {
+                    wallpaperSurface.cancel()
+                    event.accepted = true
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                enabled: wallpaperSurface.active && !wallpaperSurface.confirming && !wallpaperSurface.closing
+                onClicked: function(mouse) {
+                    if (mouse.x < width * 0.14)
+                        wallpaperSurface.choose(wallpaperSurface.selectedIndex - 1)
+                    else if (mouse.x > width * 0.86)
+                        wallpaperSurface.choose(wallpaperSurface.selectedIndex + 1)
+                    else
+                        wallpaperSurface.choose(wallpaperSurface.selectedIndex)
+                }
             }
         }
-        MouseArea {
-            anchors.fill: parent
-            enabled: wallpaperSurface.active && !wallpaperSurface.confirming
-            onClicked: wallpaperSurface.cancel()
-        }
+    }
 
+    Item {
+        anchors.fill: parent
         Repeater {
             model: wallpaperSurface.wallpapers
             delegate: Item {
@@ -216,7 +270,7 @@ PanelWindow {
                 readonly property int distance: index - wallpaperSurface.selectedIndex
                 readonly property bool selected: distance === 0
                 readonly property bool expanded: !wallpaperSurface.active || wallpaperSurface.opening
-                    || wallpaperSurface.closing || wallpaperSurface.confirming
+                    || wallpaperSurface.closing || wallpaperSurface.expanding
                 readonly property bool fullSize: expanded && selected
                 readonly property bool near: Math.abs(distance) <= 1
                 width: wallpaperSurface.width
@@ -228,9 +282,13 @@ PanelWindow {
                 z: selected ? 2 : 1
                 opacity: expanded ? (selected ? 1 : 0) : (near ? 1 : 0)
                 visible: opacity > 0.01
-                Behavior on x { NumberAnimation { duration: 460; easing.type: Easing.InOutCubic } }
-                Behavior on scale { NumberAnimation { duration: 460; easing.type: Easing.InOutCubic } }
-                Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.InOutCubic } }
+                Behavior on x {
+                    NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+                }
+                Behavior on scale {
+                    NumberAnimation { duration: 320; easing.type: Easing.OutCubic }
+                }
+                Behavior on opacity { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
 
                 Image {
                     anchors.fill: parent
@@ -243,11 +301,6 @@ PanelWindow {
                     asynchronous: true
                     cache: true
                     smooth: true
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: wallpaperSurface.active && !wallpaperSurface.confirming && !wallpaperSurface.closing
-                    onClicked: wallpaperSurface.choose(index)
                 }
             }
         }
