@@ -6,6 +6,7 @@ import Quickshell.Wayland
 
 import qs.src.bar.notch_widgets
 import qs.src.services
+import qs.src.extensions
 
 // One top surface hosts transient OSDs and several focused menu modes.
 PanelWindow {
@@ -139,7 +140,6 @@ PanelWindow {
     }
     property bool chatGeometrySettled: false
     property string chatSession: ""
-    property string selectedChatId: ""
     property int chatOffsetX: 0
     property int chatOffsetY: 0
     property int dragStartX: 0
@@ -158,64 +158,34 @@ PanelWindow {
     property var selectedAppEntry: null
     property string previousAppQuery: ""
     property int previousAppIndex: 0
-    property int previousChatIndex: 0
-    property string previousChatQuery: ""
     property int actionsMenuHeight: 0
     readonly property bool appActionsMode: launcherMode === "appActions"
-    readonly property bool chatsMode: launcherMode === "chats"
-    readonly property bool chatActionsMode: launcherMode === "chatActions"
-    readonly property bool chatRenameMode: launcherMode === "chatRename"
-    readonly property bool chatDeleteMode: launcherMode === "chatDelete"
-    readonly property var selectedChat: {
-        if (!notch.selectedChatId)
-            return null;
-        return ChatStore.chats.find(chat => chat.id === notch.selectedChatId) || null;
-    }
     property int selectedIndex: 0
     signal wallpaperSwitcherRequested()
-    property var wifiNetworks: []
-    property string pendingWifiSsid: ""
-    property string wifiPassword: ""
-    property string wifiError: ""
-    property bool wifiTryingSaved: false
-    property bool wifiScanning: false
-    property bool wifiScanOutputDone: false
-    property bool wifiScanExited: false
-    property bool wifiScanReady: false
-    TextMetrics {
-        id: scanningLabelMetrics
-        text: "Scanning networks"
-        font.family: Config.fontFamily
-        font.pixelSize: Math.round(15 * Config.uiScale)
-        font.weight: 550
+    readonly property bool wifiMode: launcherMode === WifiExtension.extensionId
+    readonly property bool wifiPasswordMode: wifiMode && WifiExtension.passwordMode
+    readonly property bool wifiScanning: wifiMode && WifiExtension.busy
+    readonly property bool chatsMode: launcherMode === ChatsExtension.extensionId
+        && ChatsExtension.view === "chats"
+    readonly property bool chatActionsMode: launcherMode === ChatsExtension.extensionId
+        && ChatsExtension.view === "actions"
+    readonly property bool chatRenameMode: launcherMode === ChatsExtension.extensionId
+        && ChatsExtension.view === "rename"
+    readonly property bool chatDeleteMode: launcherMode === ChatsExtension.extensionId
+        && ChatsExtension.view === "delete"
+    readonly property var selectedChat: ChatsExtension.selectedChat
+    readonly property int launcherRowHeight: {
+        const modeExtension = ExtensionRegistry.forMode(launcherMode);
+        return modeExtension ? modeExtension.rowHeight : 36;
     }
-    readonly property int scanningWidth: Math.round(
-        scanningLabelMetrics.advanceWidth + 18 + Config.space8 + 32)
-    readonly property var wifiFilteredNetworks: {
-        const query = searchQuery.trim().toLowerCase();
-        return wifiNetworks.filter(network => !query
-            || network.ssid.toLowerCase().includes(query));
-    }
-    readonly property bool wifiMode: launcherMode === "wifi"
-    property bool wifiPasswordMode: false
     readonly property int menuWidth: Math.round(320 * Config.uiScale)
-    readonly property int launcherRowHeight: chatsMode ? 48 : 36
     readonly property string searchPlaceholder: {
-        if (notch.wifiPasswordMode)
-            return "Password for " + notch.pendingWifiSsid;
-        if (notch.chatRenameMode)
-            return "Name for " + notch.chatTitle(notch.selectedChat);
-        if (notch.chatActionsMode)
-            return "Actions for " + notch.chatTitle(notch.selectedChat);
-        if (notch.chatDeleteMode)
-            return "Delete chat?";
-        if (notch.chatsMode)
-            return "Search chats";
+        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+        if (modeExtension)
+            return modeExtension.placeholder;
         if (notch.appActionsMode)
             return "Actions for " + (notch.selectedAppEntry
                 ? notch.selectedAppEntry.name : "");
-        if (notch.wifiMode)
-            return "Search Wi-Fi networks";
         return "Search applications";
     }
     readonly property bool actionSearch: notch.searchQuery.startsWith(">")
@@ -225,62 +195,15 @@ PanelWindow {
             .test(notch.searchQuery.trim())
     readonly property var launcherEntries: {
         const query = notch.searchQuery.trim().toLowerCase();
-        if (notch.chatRenameMode)
-            return [];
-        if (notch.chatDeleteMode) {
-            const title = notch.chatTitle(notch.selectedChat);
-            return [{
-                name: "Delete \"" + title + "\"",
-                isChatDeleteConfirm: true
-            }, {
-                name: "Cancel",
-                isChatDeleteCancel: true
-            }];
-        }
-        if (notch.chatActionsMode) {
-            if (!notch.selectedChat)
-                return [];
-            const actions = [{
-                name: "Open chat",
-                isChatOpenAction: true
-            }, {
-                name: "Rename chat",
-                isChatRenameAction: true
-            }, {
-                name: "Delete chat",
-                isChatDeleteAction: true
-            }];
-            return actions.filter(action => !query
-                || action.name.toLowerCase().includes(query));
-        }
-        if (notch.chatsMode) {
-            const chats = ChatStore.chats
-                .filter(chat => !query
-                    || notch.chatTitle(chat).toLowerCase().includes(query)
-                    || String(chat.preview || "").toLowerCase().includes(query))
-                .map(chat => Object.assign({}, chat, { isChat: true }));
-            const entries = [];
-            if (!query || "new chat".includes(query))
-                entries.push({ name: "New chat", isNewChat: true });
-            if (ChatStore.refreshing && chats.length === 0)
-                entries.push({ name: "Loading chats…", isChatLoading: true });
-            entries.push(...chats);
-            if (ChatStore.error)
-                entries.push({ name: ChatStore.error, isChatError: true });
-            if (entries.length === 0)
-                entries.push({ name: "No chats found", isChatEmpty: true });
-            return entries;
-        }
+        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+        if (modeExtension)
+            return modeExtension.entries(query);
         if (notch.appActionsMode) {
             if (!notch.selectedAppEntry)
                 return [];
             const actions = [{
                 name: "Launch app",
                 isAppLaunchAction: true
-            }, {
-                name: Config.isDockFavorite(notch.selectedAppEntry.id)
-                    ? "Unpin from dock" : "Pin to dock",
-                isAppPinAction: true
             }];
             return actions.filter(action => !query
                 || action.name.toLowerCase().includes(query));
@@ -292,34 +215,8 @@ PanelWindow {
                 isCalculatorResult: true
             }];
         }
-        if (notch.wifiMode) {
-            return notch.wifiFilteredNetworks.map(network => ({
-                name: network.ssid,
-                ssid: network.ssid,
-                security: network.security,
-                signal: network.signal,
-                connected: network.connected,
-                isWifiNetwork: true
-            }));
-        }
-        if (query.startsWith(">")) {
-            const actionQuery = query.slice(1).trim();
-            const actions = [{
-                name: "Switch wallpapers",
-                isWallpaperAction: true
-            }, {
-                name: "Wi-Fi",
-                isWifiAction: true
-            }, {
-                name: "Chats",
-                isChatsAction: true
-            }, {
-                name: Theme.dark ? "Use light theme" : "Use dark theme",
-                isThemeAction: true
-            }];
-            return actions.filter(action => !actionQuery
-                || action.name.toLowerCase().includes(actionQuery));
-        }
+        if (query.startsWith(">"))
+            return ExtensionRegistry.actionEntries(query.slice(1));
 
         const entries = DesktopEntries.applications.values || [];
         const apps = entries.filter(entry => entry && !entry.noDisplay
@@ -378,43 +275,9 @@ PanelWindow {
         appListView.positionViewAtIndex(notch.selectedIndex, ListView.Contain);
     }
 
-    function chatTitle(chat) {
-        if (!chat)
-            return "Untitled chat";
-        const title = String(chat.name || chat.preview || "Untitled chat")
-            .replace(/\s+/g, " ").trim();
-        return title || "Untitled chat";
-    }
-
-    function chatSubtitle(chat) {
-        if (!chat)
-            return "";
-        if (chat.name && chat.preview)
-            return String(chat.preview).replace(/\s+/g, " ").trim();
-        const count = Number(chat.messageCount) || 0;
-        if (count <= 0)
-            return "No messages yet";
-        return count + (count === 1 ? " message" : " messages");
-    }
-
-    function relativeTime(iso) {
-        const then = Date.parse(iso || "");
-        if (!Number.isFinite(then))
-            return "";
-        const diff = Math.max(0, Date.now() - then);
-        const minutes = Math.floor(diff / 60000);
-        if (minutes < 1)
-            return "now";
-        if (minutes < 60)
-            return minutes + "m";
-        const hours = Math.floor(minutes / 60);
-        if (hours < 24)
-            return hours + "h";
-        const days = Math.floor(hours / 24);
-        if (days < 7)
-            return days + "d";
-        return Qt.formatDate(new Date(then), "MMM d");
-    }
+    function chatTitle(chat) { return ChatsExtension.chatTitle(chat); }
+    function chatSubtitle(chat) { return ChatsExtension.chatSubtitle(chat); }
+    function relativeTime(iso) { return ChatsExtension.relativeTime(iso); }
 
     function launcherIcon(entry) {
         if (entry.isAskPi)
@@ -422,17 +285,13 @@ PanelWindow {
         if (entry.isAppLaunchAction)
             return Quickshell.iconPath(notch.selectedAppEntry.icon, true)
                 || Icon.getPath("window-generic");
-        if (entry.isAppPinAction)
-            return Icon.getPath("pin");
         if (entry.isCalculatorResult)
             return Icon.getPath("calculator");
-        if (entry.isWallpaperAction)
-            return Icon.getPath("wallpaper");
-        if (entry.isThemeAction)
-            return Icon.getPath("theme");
-        if (entry.isWifiAction || entry.isWifiNetwork)
+        if (entry.isExtensionAction || entry.iconName)
+            return Icon.getPath(entry.iconName);
+        if (entry.isWifiNetwork)
             return Icon.getPath("wifi/full");
-        if (entry.isChatsAction || entry.isChatOpenAction)
+        if (entry.isChatOpenAction)
             return Icon.getPath("chat");
         if (entry.isChatRenameAction)
             return Icon.getPath("rename");
@@ -450,36 +309,28 @@ PanelWindow {
     function activateLauncherEntry(entry) {
         if (!entry || entry.isChatError || entry.isChatLoading || entry.isChatEmpty)
             return;
-        if (entry.isNewChat) {
-            notch.startNewChat();
+        if (entry.isExtensionAction) {
+            const extension = ExtensionRegistry.byId(entry.extensionId);
+            if (!extension)
+                return;
+            const result = extension.activate();
+            if (result === "mode") {
+                notch.launcherMode = extension.extensionId;
+                extension.enter();
+                notch.searchQuery = "";
+                notch.selectedIndex = 0;
+                Qt.callLater(function() { searchInput.forceActiveFocus(); });
+            } else if (result === "wallpaper") {
+                notch.toggleMenu();
+                wallpaperSwitcherRequested();
+            } else if (result === "close") {
+                notch.toggleMenu();
+            }
             return;
         }
-        if (entry.isChat) {
-            notch.openSavedChat(entry);
-            return;
-        }
-        if (entry.isChatOpenAction) {
-            notch.openSavedChat(notch.selectedChat);
-            return;
-        }
-        if (entry.isChatRenameAction) {
-            notch.beginRenameChat();
-            return;
-        }
-        if (entry.isChatDeleteAction) {
-            notch.beginDeleteChat();
-            return;
-        }
-        if (entry.isChatDeleteConfirm) {
-            notch.confirmDeleteChat();
-            return;
-        }
-        if (entry.isChatDeleteCancel) {
-            notch.cancelChatDelete();
-            return;
-        }
-        if (entry.isChatsAction) {
-            notch.openChatsMode();
+        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+        if (modeExtension) {
+            modeExtension.activateEntry(entry);
             return;
         }
         if (entry.isAskPi) {
@@ -491,10 +342,6 @@ PanelWindow {
             notch.toggleMenu();
             return;
         }
-        if (entry.isAppPinAction) {
-            Config.toggleDockFavorite(String(notch.selectedAppEntry.id));
-            return;
-        }
         if (entry.isCalculatorResult) {
             if (Calculator.result) {
                 Calculator.copy();
@@ -502,17 +349,8 @@ PanelWindow {
             }
             return;
         }
-        if (entry.isThemeAction) {
-            Theme.toggle();
-            notch.toggleMenu();
-        } else if (entry.isActionPrefix)
+        if (entry.isActionPrefix)
             notch.openActionSearch();
-        else if (entry.isWallpaperAction)
-            notch.openWallpaperMode();
-        else if (entry.isWifiAction)
-            notch.openWifiMode();
-        else if (entry.isWifiNetwork)
-            notch.connectWifi(entry);
         else {
             entry.execute();
             notch.toggleMenu();
@@ -533,8 +371,7 @@ PanelWindow {
             notch.osdTransitioning = false;
             notch.menuClosing = true;
             notch.menuOpening = false;
-            notch.wifiPasswordMode = false;
-            notch.wifiScanning = false;
+            WifiExtension.cancel();
             notch.menuOpen = false;
             menuAnimationTimer.restart();
             return;
@@ -550,8 +387,8 @@ PanelWindow {
         notch.displaying = false;
         notch.searchQuery = "";
         notch.chatMode = false;
-        notch.wifiPasswordMode = false;
-        notch.wifiPassword = "";
+        WifiExtension.cancel();
+        ChatsExtension.cancel();
         notch.launcherMode = "apps";
         if (searchInput.text)
             searchInput.text = "";
@@ -1036,56 +873,6 @@ PanelWindow {
         wallpaperSwitcherRequested();
     }
 
-    function openWifiMode() {
-        wifiPasswordMode = false;
-        wifiPassword = "";
-        searchQuery = "";
-        selectedIndex = 0;
-        wifiError = "";
-        wifiNetworks = [];
-        wifiScanOutputDone = false;
-        wifiScanExited = false;
-        wifiScanReady = false;
-        wifiScanning = true;
-        wifiScanMinTimer.restart();
-        wifiScan.running = true;
-        Qt.callLater(function() {
-            if (notch.wifiScanning)
-                scanningLayer.forceActiveFocus();
-        });
-    }
-
-    function maybeFinishWifiScan() {
-        if (!wifiScanning || !wifiScanReady || wifiScanMinTimer.running)
-            return;
-        launcherMode = "wifi";
-        wifiScanning = false;
-        Qt.callLater(function() {
-            if (notch.menuOpen && notch.wifiMode && !notch.wifiPasswordMode)
-                searchInput.forceActiveFocus();
-        });
-    }
-
-    function connectWifi(network) {
-        if (!network)
-            return;
-        pendingWifiSsid = network.ssid;
-        wifiError = "";
-        wifiTryingSaved = network.security !== "" && network.security !== "--";
-        wifiConnect.command = wifiTryingSaved
-            ? ["nmcli", "connection", "up", "id", network.ssid]
-            : ["nmcli", "device", "wifi", "connect", network.ssid];
-        wifiConnect.running = true;
-    }
-
-    function submitWifiPassword() {
-        if (!wifiPassword)
-            return;
-        wifiConnect.command = ["nmcli", "device", "wifi", "connect",
-            pendingWifiSsid, "password", wifiPassword];
-        wifiConnect.running = true;
-    }
-
     function openAppActions(entry) {
         if (launcherMode !== "apps" || !entry || entry.isActionPrefix
                 || typeof entry.execute !== "function")
@@ -1124,202 +911,35 @@ PanelWindow {
     }
 
     function openChatsMode() {
-        launcherMode = "chats";
-        searchQuery = "";
+        notch.launcherMode = ChatsExtension.extensionId;
+        ChatsExtension.enter();
+        notch.searchQuery = "";
+        notch.selectedIndex = 0;
         if (searchInput.text)
             searchInput.text = "";
-        selectedChatId = "";
-        selectedIndex = 0;
-        previousChatIndex = 0;
-        previousChatQuery = "";
-        ChatStore.error = "";
-        ChatStore.refresh();
         Qt.callLater(function() {
             appListView.positionViewAtBeginning();
             searchInput.forceActiveFocus();
         });
     }
 
-    function restoreChatSelection() {
-        Qt.callLater(function() {
-            if (!notch.chatsMode)
-                return;
-            notch.selectedIndex = Math.max(0, Math.min(notch.previousChatIndex,
-                Math.max(0, notch.launcherEntries.length - 1)));
-            appListView.positionViewAtIndex(notch.selectedIndex, ListView.Contain);
-            searchInput.forceActiveFocus();
-        });
-    }
-
     function openChatActions(chat, chatIndex) {
-        if (!chat || !chat.id)
-            return;
-        previousChatIndex = Number.isInteger(chatIndex) ? chatIndex : selectedIndex;
-        previousChatQuery = searchQuery;
-        selectedChatId = String(chat.id);
-        launcherMode = "chatActions";
-        searchQuery = "";
+        ChatsExtension.openChatActions(chat,
+            Number.isInteger(chatIndex) ? chatIndex : selectedIndex, searchQuery);
+        notch.searchQuery = "";
         if (searchInput.text)
             searchInput.text = "";
-        selectedIndex = 0;
+        notch.selectedIndex = 0;
         Qt.callLater(function() { searchInput.forceActiveFocus(); });
     }
 
-    function closeChatActions() {
-        launcherMode = "chats";
-        searchQuery = "";
-        if (searchInput.text)
-            searchInput.text = "";
-        searchQuery = previousChatQuery;
-        if (searchInput.text !== previousChatQuery)
-            searchInput.text = previousChatQuery;
-        selectedIndex = 0;
-        restoreChatSelection();
-    }
-
-    function beginRenameChat() {
-        if (!selectedChat)
-            return;
-        launcherMode = "chatRename";
-        searchQuery = "";
-        selectedIndex = 0;
-        Qt.callLater(function() {
-            const name = notch.selectedChat && notch.selectedChat.name
-                ? String(notch.selectedChat.name) : "";
-            searchInput.text = name;
-            notch.searchQuery = name;
-            searchInput.selectAll();
-            searchInput.forceActiveFocus();
-        });
-    }
-
-    function confirmRenameChat() {
-        if (!selectedChatId)
-            return;
-        ChatStore.renameChat(selectedChatId, searchQuery.trim());
-        launcherMode = "chats";
-        searchQuery = "";
-        if (searchInput.text)
-            searchInput.text = "";
-        selectedIndex = 0;
-        restoreChatSelection();
-    }
-
-    function cancelRenameChat() {
-        launcherMode = "chatActions";
-        searchQuery = "";
-        if (searchInput.text)
-            searchInput.text = "";
-        selectedIndex = 0;
-        Qt.callLater(function() { searchInput.forceActiveFocus(); });
-    }
-
-    function beginDeleteChat() {
-        if (!selectedChat)
-            return;
-        launcherMode = "chatDelete";
-        searchQuery = "";
-        if (searchInput.text)
-            searchInput.text = "";
-        selectedIndex = 0;
-        Qt.callLater(function() { searchInput.forceActiveFocus(); });
-    }
-
-    function confirmDeleteChat() {
-        if (!selectedChatId)
-            return;
-        ChatStore.deleteChat(selectedChatId);
-        selectedChatId = "";
-        launcherMode = "chats";
-        searchQuery = "";
-        if (searchInput.text)
-            searchInput.text = "";
-        selectedIndex = 0;
-        restoreChatSelection();
-    }
-
-    function cancelChatDelete() {
-        launcherMode = "chatActions";
-        searchQuery = "";
-        if (searchInput.text)
-            searchInput.text = "";
-        selectedIndex = 0;
-        Qt.callLater(function() { searchInput.forceActiveFocus(); });
-    }
-
-    Process {
-        id: wifiScan
-        command: ["nmcli", "-t", "--escape", "no",
-            "-f", "SSID,SECURITY,SIGNAL,IN-USE", "device", "wifi", "list"]
-        stdout: StdioCollector {
-            id: wifiOutput
-            onStreamFinished: {
-                const found = {};
-                const lines = wifiOutput.text.trim().split("\n");
-                for (const line of lines) {
-                    const parts = line.split(":");
-                    if (parts.length < 4)
-                        continue;
-                    const connected = parts.pop().trim() === "*";
-                    const signal = Number(parts.pop()) || 0;
-                    const security = parts.pop();
-                    const ssid = parts.join(":");
-                    if (!ssid)
-                        continue;
-                    if (!found[ssid] || signal > found[ssid].signal)
-                        found[ssid] = {
-                            ssid: ssid,
-                            security: security,
-                            signal: signal,
-                            connected: connected
-                        };
-                }
-                wifiNetworks = Object.values(found).sort((a, b) =>
-                    b.signal - a.signal || a.ssid.localeCompare(b.ssid));
-                notch.wifiScanOutputDone = true;
-                if (notch.wifiScanExited)
-                    notch.wifiScanReady = true;
-                notch.maybeFinishWifiScan();
-            }
-        }
-        onExited: function(exitCode) {
-            if (exitCode !== 0 && wifiNetworks.length === 0)
-                wifiError = "Unable to scan for networks";
-            notch.wifiScanExited = true;
-            if (notch.wifiScanOutputDone)
-                notch.wifiScanReady = true;
-            notch.maybeFinishWifiScan();
-        }
-    }
-
-    Timer {
-        id: wifiScanMinTimer
-        interval: 550
-        onTriggered: notch.maybeFinishWifiScan()
-    }
-
-    Process {
-        id: wifiConnect
-        stdout: StdioCollector { id: wifiConnectOutput }
-        stderr: StdioCollector { id: wifiConnectError }
-        onExited: function(exitCode) {
-            if (exitCode === 0) {
-                wifiPassword = "";
-                wifiPasswordMode = false;
-                notch.toggleMenu();
-                return;
-            }
-            if (wifiTryingSaved) {
-                wifiTryingSaved = false;
-                wifiPasswordMode = true;
-                wifiPassword = "";
-                searchQuery = "";
-                Qt.callLater(function() { searchInput.forceActiveFocus(); });
-            } else {
-                wifiError = "Could not connect to " + pendingWifiSsid;
-            }
-        }
-    }
+    function closeChatActions() { ChatsExtension.closeChatActions(); }
+    function beginRenameChat() { ChatsExtension.beginRename(); }
+    function confirmRenameChat() { ChatsExtension.submitInput(searchQuery); }
+    function cancelRenameChat() { ChatsExtension.cancelRename(); }
+    function beginDeleteChat() { ChatsExtension.beginDelete(); }
+    function confirmDeleteChat() { ChatsExtension.confirmDelete(); }
+    function cancelChatDelete() { ChatsExtension.cancelDelete(); }
 
     property string volumeIcon: {
         if (Audio.muted)
@@ -1431,8 +1051,6 @@ PanelWindow {
             notch.chatError = message;
         }
         function onChatDeleted(id) {
-            if (notch.selectedChatId === id)
-                notch.selectedChatId = "";
         }
         function onChatsChanged() {
             if (!notch.chatsMode)
@@ -1440,6 +1058,37 @@ PanelWindow {
             notch.selectedIndex = Math.max(0, Math.min(notch.selectedIndex,
                 Math.max(0, notch.launcherEntries.length - 1)));
         }
+    }
+
+    Connections {
+        target: ChatsExtension
+        function onOpenChatRequested(chat) {
+            if (chat)
+                notch.openSavedChat(chat);
+            else
+                notch.startNewChat();
+        }
+        function onQueryRequested(text, selectAll) {
+            notch.searchQuery = text;
+            if (searchInput.text !== text)
+                searchInput.text = text;
+            if (selectAll)
+                searchInput.selectAll();
+            searchInput.forceActiveFocus();
+        }
+        function onSelectionRequested(index) {
+            Qt.callLater(function() {
+                notch.selectedIndex = Math.max(0, Math.min(index,
+                    Math.max(0, notch.launcherEntries.length - 1)));
+                appListView.positionViewAtIndex(notch.selectedIndex, ListView.Contain);
+                searchInput.forceActiveFocus();
+            });
+        }
+    }
+
+    Connections {
+        target: WifiExtension
+        function onCloseRequested() { notch.toggleMenu(); }
     }
 
     Rectangle {
@@ -1532,10 +1181,11 @@ PanelWindow {
                 height: 34
                 leftPadding: 12
                 rightPadding: 12
-                text: notch.wifiPasswordMode ? notch.wifiPassword : notch.searchQuery
+                text: notch.wifiPasswordMode ? WifiExtension.inputText : notch.searchQuery
                 color: Theme.textPrimary
-                echoMode: notch.wifiPasswordMode ? TextInput.Password : TextInput.Normal
-                readOnly: notch.chatDeleteMode
+                echoMode: notch.wifiPasswordMode && WifiExtension.secureInput
+                    ? TextInput.Password : TextInput.Normal
+                readOnly: !!ExtensionRegistry.forMode(notch.launcherMode)?.readOnly
                 selectionColor: Theme.selection
                 clip: true
                 focus: launcher.active
@@ -1544,8 +1194,9 @@ PanelWindow {
                 font.weight: 550
                 verticalAlignment: Text.AlignVCenter
                 onTextChanged: {
-                    if (notch.wifiPasswordMode)
-                        notch.wifiPassword = text;
+                    const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+                    if (modeExtension && modeExtension.secureInput)
+                        modeExtension.inputText = text;
                     else if (notch.chatDeleteMode)
                         return;
                     else {
@@ -1559,10 +1210,10 @@ PanelWindow {
                 Keys.onPressed: function(event) {
                     if (notch.chatRenameMode) {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            notch.confirmRenameChat();
+                            ChatsExtension.submitInput(searchInput.text);
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Escape) {
-                            notch.cancelRenameChat();
+                            ChatsExtension.back();
                             event.accepted = true;
                         }
                         return;
@@ -1573,7 +1224,7 @@ PanelWindow {
                                 notch.activateLauncherEntry(
                                     notch.launcherEntries[notch.selectedIndex]);
                         } else if (event.key === Qt.Key_Escape) {
-                            notch.cancelChatDelete();
+                            ChatsExtension.back();
                         } else if (event.key === Qt.Key_Down) {
                             notch.moveSelection(1);
                         } else if (event.key === Qt.Key_Up) {
@@ -1593,8 +1244,9 @@ PanelWindow {
                             notch.openAppActions(notch.launcherEntries[notch.selectedIndex]);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        if (notch.wifiPasswordMode)
-                            notch.submitWifiPassword();
+                        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+                        if (modeExtension && modeExtension.secureInput)
+                            modeExtension.submitInput(searchInput.text);
                         else if (notch.launcherEntries.length > 0)
                             notch.activateLauncherEntry(
                                 notch.launcherEntries[notch.selectedIndex]);
@@ -1606,10 +1258,9 @@ PanelWindow {
                         notch.moveSelection(-1);
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Escape) {
-                        if (notch.wifiPasswordMode) {
-                            notch.wifiPasswordMode = false;
-                            notch.wifiPassword = "";
-                            searchInput.clear();
+                        const modeExtension = ExtensionRegistry.forMode(notch.launcherMode);
+                        if (modeExtension && modeExtension.back()) {
+                            // The extension emits its own restored query.
                         } else if (notch.appActionsMode) {
                             notch.closeAppActions();
                         } else if (notch.chatActionsMode) {
