@@ -1323,13 +1323,35 @@ PanelWindow {
             }
 
             Item {
+                id: launcherListViewport
                 width: launcher.width
                 height: Math.max(0, launcher.height - searchInput.height - launcher.spacing)
+                clip: true
+
+                Rectangle {
+                    id: selectedItemHighlight
+                    x: 0
+                    y: notch.selectedIndex * (notch.chatsMode ? 48 : 36)
+                        - appListView.contentY
+                    width: launcherListViewport.width
+                    height: notch.chatsMode ? 48 : 36
+                    radius: Math.min(height / 2, notch.menuCornerRadius - 12)
+                    color: Theme.barHover
+                    visible: notch.selectedIndex >= 0
+                        && notch.selectedIndex < appListView.count
+                    Behavior on y {
+                        NumberAnimation {
+                            duration: 160
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                }
 
                 ListView {
                     id: appListView
                     anchors.fill: parent
                     clip: true
+                    currentIndex: notch.selectedIndex
                     model: ScriptModel {
                         values: notch.launcherEntries
                         onValuesChanged: {
@@ -1363,11 +1385,9 @@ PanelWindow {
                         height: notch.chatsMode ? 48 : 36
                             // Keep the highlight concentric with the inset menu edge.
                             radius: Math.min(height / 2, notch.menuCornerRadius - 12)
-                            color: index === notch.selectedIndex || activeFocus
-                                ? Theme.barHover
-                                : (launcherMouse.containsMouse || chatRowHover.hovered
-                                    || chatMoreMouse.containsMouse
-                                    ? Theme.barHover : "transparent")
+                            color: launcherMouse.containsMouse || chatRowHover.hovered
+                                || chatMoreMouse.containsMouse
+                                ? Theme.barHover : "transparent"
 
                         function playEntrance() {
                             if (!launcher.active)
